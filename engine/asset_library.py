@@ -325,7 +325,18 @@ def inspect_glb(source):
                     raise ValueError("GLB textures must decode and fit within 2048 × 2048 pixels.")
     except (KeyError, TypeError, AttributeError, struct.error, RecursionError, subprocess.TimeoutExpired) as error:
         raise ValueError("Malformed GLB model.") from error
-    return {"kind": "model"}
+    animations = gltf.get("animations", [])
+    if not isinstance(animations, list) or len(animations) > 64:
+        raise ValueError("GLB exceeds the supported animation clip count.")
+    clips = []
+    for index, animation in enumerate(animations):
+        if not isinstance(animation, dict):
+            raise ValueError("Malformed GLB animation.")
+        name = animation.get("name", "")
+        if not isinstance(name, str):
+            raise ValueError("Malformed GLB animation name.")
+        clips.append({"index": index, "name": re.sub(r"[^\w .-]", "", name)[:80] or f"Clip {index}"})
+    return {"kind": "model", "animationClips": clips}
 
 
 def model_source(project, plan, asset_id):
@@ -418,6 +429,9 @@ def upload(stream, length, maximum, filename, scope, owner, *, provenance=None, 
         same = next((a for a in entries.values() if a["sha256"] == sha
                      and (a["scope"], a["owner"]) == (scope, owner)), None)
         if same:
+            if meta["kind"] == "model" and "animationClips" in meta:
+                same["animationClips"] = meta["animationClips"]
+                save(LIBRARY / "catalog.json", {"version": 1, "assets": entries})
             if provenance:
                 same.update(provenance)
                 if model_preview:

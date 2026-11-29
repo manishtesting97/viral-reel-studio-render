@@ -318,7 +318,7 @@ def caption_state(project, plan, timeline, report, mutation=None):
     verified_count = sum(w["scriptWords"] for i, w in words.items() if str(i) in edits or i not in review)
     anchor_issues = []
     if skips:
-        from motion_choreography import resolve_anchor_time
+        from motion_choreography import resolve_anchor_time, model_anchor_events
 
         skipped_scenes = {entry["scene"] for entry in skips.values()}
         for scene in plan["scenes"]:
@@ -326,8 +326,11 @@ def caption_state(project, plan, timeline, report, mutation=None):
                 continue
             storyboard = scene.get("storyboard") or {}
             scene_words = [word for word in ordered if word["scene"] == scene["id"]]
-            for kind in ("model", "artwork"):
-                for event in (storyboard.get(kind) or {}).get("events", []):
+            for kind in ("model", "artwork", "lottie"):
+                model = storyboard.get(kind) or {}
+                events = (model_anchor_events(model) if kind == "model" else
+                          [{**model, "action": "lottie"}] if kind == "lottie" and model else model.get("events", []))
+                for event in events:
                     anchor = event.get("anchor")
                     if anchor and (not scene_words or resolve_anchor_time(
                             anchor, scene_words, scene["narration"], 0, timeline["voiceDuration"],

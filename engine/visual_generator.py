@@ -12,7 +12,7 @@ import time
 
 import asset_library
 from motion_choreography import (compile_scene_storyboard, model_events,
-                                 validate_artwork, validate_model)
+                                 validate_artwork, validate_model, validate_lottie, lottie_data, lottie_event)
 from production_plan import BRAND_DIR, STYLE_LIB, digest, load, profiles, save, write
 import production_render
 import sponsorship
@@ -768,6 +768,8 @@ def select_component(
                         or scene.get("storyboard", {}).get("composition") == "creator_cta_outro"
                         or re.search(r"\bfollow\b.*@", heading)):
             return "creator_cta_outro"
+    if "lottie" in scene.get("storyboard", {}):
+        return "lottie-vector"
     if "model" in scene.get("storyboard", {}):
         return "procedural-model"
     if assignment and assignment.get("layers") and assignment.get("mode") in {"hybrid", "image", "video"}:
@@ -1262,6 +1264,44 @@ def _common_js_setup(sid: str, beats: list[dict], extra_js: str = "", storyboard
 """
 
 
+def _studio_environment_script():
+    """Offline HDR studio environment, shared by both generated Three.js stages."""
+    return r"""
+    // Fixed studio radiance: bake once, never during frame seeking.
+    const studioEnvironment = new T.Scene();
+    studioEnvironment.background = new T.Color(0.12, 0.12, 0.12);
+    const studioPanels = [];
+    for (const [position, size, rgb] of [
+      [[-5, 6, 5], [5, 7], [3.2, 2.9, 2.6]],
+      [[5, 3, -4], [3, 6], [1.5, 1.9, 2.6]],
+      [[0, 7, 0], [6, 4], [2.2, 2.2, 2.2]],
+      [[0, 1, 6], [7, 2], [0.55, 0.60, 0.68]]
+    ]) {
+      const panel = new T.Mesh(new T.PlaneGeometry(...size),
+        new T.MeshBasicMaterial({color:new T.Color(...rgb), side:T.DoubleSide, toneMapped:false}));
+      panel.position.fromArray(position);
+      panel.lookAt(0, 0, 0);
+      studioEnvironment.add(panel);
+      studioPanels.push(panel);
+    }
+    const studioPMREM = new T.PMREMGenerator(renderer);
+    let studioTarget;
+    try {
+      studioTarget = studioPMREM.fromScene(studioEnvironment, 0.04, 0.1, 30);
+      world.environment = studioTarget.texture;
+      world.environmentIntensity = 0.65;
+    } finally {
+      for (const panel of studioPanels) {
+        panel.geometry.dispose();
+        panel.material.dispose();
+      }
+      studioPMREM.dispose();
+    }
+    // Keep the render target alive for this scene's lifetime; no per-frame baking.
+    renderer.domElement.addEventListener("webglcontextlost", () => studioTarget?.dispose(), {once:true});
+"""
+
+
 def _procedural_script(sid, model, events, scale=None):
     spec = json.dumps({"id": sid, **model, "events": events, "framingScale": scale})
     return "  const model = " + spec + ";\n" + r"""
@@ -1280,6 +1320,7 @@ def _procedural_script(sid, model, events, scale=None):
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = T.PCFSoftShadowMap;
     mount.append(renderer.domElement);
+""" + _studio_environment_script() + r"""
     const labels = (model.labels || []).map(({position,text}) => {
       const element = document.createElement("span");
       element.className = "vrs-model-label";
@@ -1360,8 +1401,17 @@ def _procedural_script(sid, model, events, scale=None):
       ? (await import(new URL("assets/vendor/loaders/GLTFLoader.js", baseURL).href)).GLTFLoader : null;
     const rounded = model.parts.some(part => part.shape === "rounded-box")
       ? (await import(new URL("assets/vendor/geometries/RoundedBoxGeometry.js", baseURL).href)).RoundedBoxGeometry : null;
+    const cloneModel = loader
+      ? (await import(new URL("assets/vendor/utils/SkeletonUtils.js", baseURL).href)).clone : null;
     const geometryBounds = new Map();
     const imported = new Map();
+    const clipPlayers = new Map();
+    function sampleClip(player, elapsed) {
+      // Absolute sampling, never a wall-clock delta. Reset after completed or backward seeks.
+      const progress = Math.max(0, Math.min(1, (elapsed-player.at)/player.duration));
+      player.action.reset().play();
+      player.mixer.setTime(progress * player.clip.duration);
+    }
     for (const part of model.parts) {
       const [x,y,z] = part.size;
       let mesh;
@@ -1373,10 +1423,26 @@ def _procedural_script(sid, model, events, scale=None):
             if (resource === url || resource.startsWith("blob:")) return resource;
             throw new Error("External resource in model " + part.asset);
           });
-          imported.set(part.asset, (await new loader(manager).loadAsync(url)).scene);
+          imported.set(part.asset, await new loader(manager).loadAsync(url));
         }
         mesh = new T.Group();
-        const content = imported.get(part.asset).clone(true);
+        const gltf = imported.get(part.asset);
+        // GLTFLoader uses UUID track targets for unnamed nodes. Preserve them as names before cloning.
+        gltf.scene.traverse(node => { if (!node.name) node.name = node.uuid; });
+        const content = cloneModel(gltf.scene);
+        const cue = model.events.find(event => event.action === "clip-animation" && event.target === part.id);
+        if (cue) {
+          const clip = gltf.animations[cue.clip];
+          if (!clip || !Number.isFinite(clip.duration) || clip.duration <= 0)
+            throw new Error("Unavailable GLB animation clip " + cue.clip + " in " + part.asset);
+          const mixer = new T.AnimationMixer(content);
+          const action = mixer.clipAction(clip);
+          action.setLoop(T.LoopOnce, 1);
+          action.clampWhenFinished = true;
+          const player = {...cue, clip, mixer, action};
+          clipPlayers.set(part.id, player);
+          sampleClip(player, 0);
+        }
         const bounds = new T.Box3().setFromObject(content);
         const size = bounds.getSize(new T.Vector3());
         const center = bounds.getCenter(new T.Vector3());
@@ -1384,8 +1450,11 @@ def _procedural_script(sid, model, events, scale=None):
             || size.lengthSq() === 0) throw new Error("GLB has no finite visible bounds: " + part.asset);
         const fit = Math.min(...part.size.map((limit,i) => limit / Math.max(1e-6, size.getComponent(i))));
         const centered = new T.Group();
-        content.position.sub(center);
-        centered.add(content);
+        // Keep normalization separate from the animated root transform.
+        const pivot = new T.Group();
+        pivot.position.copy(center).multiplyScalar(-1);
+        pivot.add(content);
+        centered.add(pivot);
         centered.scale.setScalar(fit);
         mesh.add(centered);
         mesh.traverse(node => {
@@ -1449,6 +1518,7 @@ def _procedural_script(sid, model, events, scale=None):
       }
       for (const event of model.events) {
         if (elapsed < event.at) break;
+        if (event.action === "clip-animation") continue;
         const p = ease(Math.min(1,(elapsed-event.at)/event.duration));
         if (event.action === "camera") {
           camera.position.lerp(cameraOffset.fromArray(event.value), p);
@@ -1474,6 +1544,7 @@ def _procedural_script(sid, model, events, scale=None):
           }
         }
       }
+      for (const player of clipPlayers.values()) sampleClip(player, elapsed);
       camera.lookAt(look);
       if (model.framingScale !== null) {
         const nextWidth = mount.clientWidth;
@@ -1559,6 +1630,7 @@ def _three_js_script(
     const world = new T.Scene();
     const camera = new T.PerspectiveCamera(32, w / h, 0.1, 80);
 
+    {_studio_environment_script()}
     // Studio 3-point lighting + emissive core aura
     world.add(new T.HemisphereLight(0xdcebff, 0x162044, 1.45));
     const key = new T.DirectionalLight(0xfffaf3, 2.9);
@@ -1851,6 +1923,7 @@ def _three_js_script(
       }}
     }}
 
+    const satelliteBaseY = satellites.map(s => s.position.y);
     function draw(seconds) {{
       const dur = Math.max(1, scene.end - scene.start);
       const p = Math.max(0, Math.min(1, (seconds - scene.start) / dur));
@@ -1877,7 +1950,7 @@ def _three_js_script(
       satellites.forEach((s, idx) => {{
         if (s.geometry?.type === "OctahedronGeometry") {{
           s.rotation.y = p * 4.2;
-          s.position.y += Math.sin(p * 6 + idx) * 0.002;
+          s.position.y = satelliteBaseY[idx] + Math.sin(p * 6 + idx) * 0.002;
         }} else if (s.geometry?.type === "TorusGeometry") {{
           s.rotation.z = p * 3.4;
         }} else {{
@@ -1897,6 +1970,32 @@ def _three_js_script(
       if (seconds >= scene.start - 0.05 && seconds <= scene.end + 0.08) draw(seconds);
     }});
   }})();"""
+
+
+def _lottie_script(sid, data, event):
+    spec = json.dumps({"id": sid, "data": data, **event}, ensure_ascii=True)
+    return "const vector = " + spec + ";\n" + r"""
+    window.__hf = window.__hf || {};
+    window.__hf.buildReady = window.__hf.buildReady || {};
+    window.__hf.buildReady[vector.id] = new Promise((resolve, reject) => {
+      if (!window.lottie) { reject(new Error("Pinned Lottie player missing")); return; }
+      const player = window.lottie.loadAnimation({container:root.querySelector(".vrs-lottie-vector"),
+        renderer:"svg", loop:false, autoplay:false, animationData:vector.data});
+      player.setSubframe(true);
+      let lastFrame = -1;
+      function draw(seconds) {
+        const p = Math.max(0, Math.min(1, (seconds - scene.start - vector.at) / vector.duration));
+        const frame = p * Math.max(0, player.totalFrames - 1);
+        if (frame !== lastFrame) { player.goToAndStop(frame, true); lastFrame = frame; }
+      }
+      player.addEventListener("data_failed", () => reject(new Error("Lottie data failed")));
+      player.addEventListener("DOMLoaded", () => {
+        draw(scene.start);
+        window.addEventListener("hf-seek", event => draw(Number(event.detail?.time ?? event.detail ?? 0)));
+        resolve();
+      });
+    });
+"""
 
 
 def _render_component_html_and_js(
@@ -1919,7 +2018,7 @@ def _render_component_html_and_js(
     blob_low = f"{sid} {heading} {desc} {narr}".lower()
     s_start = float(scene.get("start", 0) if actual_start is None else actual_start)
     s_dur = float((scene.get("end", 5) - scene.get("start", 0)) if actual_dur is None else actual_dur)
-    if component != "semantic-artwork":
+    if component not in {"semantic-artwork", "lottie-vector"}:
         s_dur = max(1.2, s_dur)
     storyboard = compile_scene_storyboard(
         scene,
@@ -1949,7 +2048,14 @@ def _render_component_html_and_js(
     extra_js = ""
     is_git_ctx = any(k in blob_low for k in ("git", "github", "commit", "repository", "pull request"))
 
-    if component == "procedural-model":
+    if component == "lottie-vector":
+        spec = scene["storyboard"]["lottie"]
+        event = lottie_event(scene, scene_words or [], s_start, s_dur)
+        body = ('<div class="vrs-auto-stage" style="height:auto;flex:1;align-items:center;justify-content:center">'
+                '<div class="vrs-lottie-vector" style="width:100%;height:760px;max-height:100%"></div></div>')
+        extra_js = _lottie_script(sid, lottie_data(spec), event)
+        storyboard["events"] = []
+    elif component == "procedural-model":
         model = scene["storyboard"]["model"]
         events = model_events(scene, scene_words or [], s_start, s_dur)
         body = ('<div class="vrs-auto-stage" style="height:auto;flex:1;align-items:center;justify-content:center">'
@@ -2638,7 +2744,7 @@ def _render_component_html_and_js(
         </div>"""
 
     layout = ("vrs-auto-layout vrs-artwork-layout"
-              if component in {"semantic-artwork", "procedural-model", "creator_cta_outro"} else "vrs-auto-layout")
+              if component in {"semantic-artwork", "procedural-model", "creator_cta_outro", "lottie-vector"} else "vrs-auto-layout")
     html_doc = f"""<link rel="stylesheet" href="assets/vrs-auto.css" />
 <div class="vrs-auto-scene">
   <div class="vrs-auto-bg"></div>
@@ -2744,6 +2850,9 @@ def validate_visual_sources(
                 elif ('data-ev="creator-profile"' not in raw_html and scene["id"] not in {"outro", "brand-outro"}
                       and cfg.get("scenes", {}).get(sid, {}).get("component") == "creator_cta_outro"):
                     issues.append(f"{sid}: configured creator outro is missing.")
+                elif "lottie" in storyboard and cfg.get("scenes", {}).get(sid, {}).get("component") != "creator_cta_outro":
+                    if 'class="vrs-lottie-vector"' not in raw_html or not js_path.is_file():
+                        issues.append(f"{sid}: automatic scene is missing its Lottie vector.")
                 elif "model" in storyboard and cfg.get("scenes", {}).get(sid, {}).get("component") != "creator_cta_outro":
                     if 'class="vrs-procedural-model"' not in raw_html or not js_path.is_file():
                         issues.append(f"{sid}: automatic scene is missing its procedural model.")
@@ -3010,8 +3119,12 @@ def generate_visuals(
             raise ValueError(f"{item['id']}: {storyboard['limitation']} Use supplied media or a reviewed custom scene.")
         validate_artwork(item["scene"])
         validate_model(item["scene"])
+        validate_lottie(item["scene"])
+        if item["component"] == "lottie-vector" and active_timing and not item["words"]:
+            raise ValueError(f"{item['id']}: approved narration timing missing for Lottie.")
         if (item["component"] in {"semantic-artwork", "procedural-model"} and active_timing and not item["words"]
-                and (storyboard.get("artwork", {}).get("events") or storyboard.get("model", {}).get("events"))):
+                and (storyboard.get("artwork", {}).get("events") or storyboard.get("model", {}).get("events")
+                     or any(part.get("clipAnimation") for part in storyboard.get("model", {}).get("parts", [])))):
             raise ValueError(f"{item['id']}: approved narration timings are missing for the artwork.")
 
     source_dir = project / "visuals"

@@ -19,6 +19,18 @@ PRESETS = {"draft": (540, 960, 30, 24, "draft"),
 FIXTURES = ("smoke", "premium-showcase", "editorial-showcase")
 
 
+# HyperFrames 0.9.88 already ships this exact GSAP build. Do not select
+# an arbitrary vendor version or introduce a second GSAP runtime.
+GSAP_VENDOR_RELATIVE = Path("node_modules/hyperframes/dist/vendor/npm/gsap@3.15.0/dist/gsap.min.js")
+
+
+def bundled_gsap(vendor: Path) -> Path:
+    path = vendor / GSAP_VENDOR_RELATIVE
+    if not path.is_file():
+        raise ValueError("Expected bundled GSAP 3.15.0 is missing; install the locked renderer dependencies on the render worker.")
+    return path
+
+
 def smoke(stage, preset, vendor):
     width, height, fps, _, _ = PRESETS[preset]
     (stage / "assets").mkdir(exist_ok=True)
@@ -200,10 +212,7 @@ def premium_validation_fixture(stage: Path, preset: str, vendor: Path, duration:
     assets = stage / "assets"
     assets.mkdir(exist_ok=True)
     three_src = vendor / "node_modules/three/build/three.module.min.js"
-    gsap_matches = sorted((vendor / "node_modules/hyperframes/dist/vendor").glob("**/gsap.min.js"))
-    if not gsap_matches:
-        raise ValueError("Bundled gsap.min.js missing inside hyperframes dependencies.")
-    gsap_src = gsap_matches[-1]
+    gsap_src = bundled_gsap(vendor)
     (assets / "three.module.min.js").write_bytes(three_src.read_bytes())
     (assets / "gsap.min.js").write_bytes(gsap_src.read_bytes())
 
@@ -557,10 +566,7 @@ def editorial_validation_fixture(stage: Path, preset: str, vendor: Path, duratio
     width, height, fps, _, _ = PRESETS[preset]
     assets = stage / "assets"
     assets.mkdir(parents=True, exist_ok=True)
-    gsap_matches = sorted((vendor / "node_modules/hyperframes/dist/vendor").glob("**/gsap.min.js"))
-    if not gsap_matches:
-        raise ValueError("Bundled gsap.min.js missing inside hyperframes dependencies.")
-    (assets / "gsap.min.js").write_bytes(gsap_matches[-1].read_bytes())
+    (assets / "gsap.min.js").write_bytes(bundled_gsap(vendor).read_bytes())
 
     fonts_src = vendor / "fonts"
     font_face_rules = []

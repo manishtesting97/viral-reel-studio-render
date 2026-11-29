@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import re
+import json
+import math
 
 SEMANTIC_ACTIONS = (
     "reveal",
@@ -57,6 +59,69 @@ def _phrase_starts(tokens, phrase):
     return [i for i in range(len(tokens)) if tokens[i:i + len(phrase)] == phrase]
 
 
+def lottie_data(spec):
+    """Strict offline vector-only subset; no remote images, fonts, expressions or audio."""
+    raw = spec["data"]
+    if not isinstance(raw, str) or len(raw) > 250000:
+        raise ValueError("Lottie data exceeds the supported size.")
+    try:
+        data = json.loads(raw)
+    except (ValueError, RecursionError) as exc:
+        raise ValueError("Invalid Lottie JSON.") from exc
+    def numeric(value):
+        return type(value) in (int, float) and abs(value) <= 1e12 and math.isfinite(value)
+    if (not isinstance(data, dict) or not isinstance(data.get("layers"), list)
+            or not 1 <= len(data["layers"]) <= 40 or data.get("assets")
+            or data.get("fonts") or data.get("chars") or data.get("markers")
+            or not all(numeric(data.get(k)) for k in ("w", "h", "fr", "ip", "op"))
+            or not 1 <= data["w"] <= 2048 or not 1 <= data["h"] <= 2048
+            or not 1 <= data["fr"] <= 120 or not 1 <= data["op"]-data["ip"] <= 3600
+            or not all(isinstance(layer, dict) and layer.get("ty") == 4 for layer in data["layers"])):
+        raise ValueError("Lottie requires bounded shape-only vector animation without external assets.")
+    def walk(value, depth=0):
+        if depth > 40:
+            raise ValueError("Lottie nesting limit exceeded.")
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if key in {"refId", "__proto__", "constructor", "prototype"} or (key == "x" and isinstance(item, str)):
+                    raise ValueError("Unsupported Lottie expression or external reference.")
+                walk(item, depth+1)
+        elif isinstance(value, list):
+            for item in value:
+                walk(item, depth+1)
+        elif isinstance(value, str) and re.search(r"(?:https?:|file:|data:|javascript:|<script)", value, re.I):
+            raise ValueError("External Lottie references are not permitted.")
+        elif type(value) in (int, float) and not numeric(value):
+            raise ValueError("Nonfinite Lottie number.")
+    walk(data)
+    return data
+
+
+def validate_lottie(scene):
+    storyboard = scene.get("storyboard", {})
+    spec = storyboard.get("lottie")
+    if spec is None:
+        return
+    if any(key in storyboard for key in ("model", "artwork", "limitation")):
+        raise ValueError("Choose one primary scene visual: Lottie, model or artwork.")
+    from production_plan import SCHEMA, load, validate
+    schema = load(SCHEMA)
+    validate(spec, schema["properties"]["scenes"]["items"]["properties"]["storyboard"]["properties"]["lottie"], schema=schema)
+    lottie_data(spec)
+    phrase = _tokenize(spec["anchor"])
+    if not phrase or len(_phrase_starts(_tokenize(scene["narration"]), phrase)) < spec.get("occurrence", 1):
+        raise ValueError(f"{scene['id']}: Lottie anchor missing from narration.")
+
+
+def lottie_event(scene, words, start, duration):
+    spec = scene["storyboard"]["lottie"]
+    at = resolve_anchor_time(spec["anchor"], words, scene["narration"], start, duration,
+                             exact=True, occurrence=spec.get("occurrence", 1))
+    if at is None or at >= duration:
+        raise ValueError(f"{scene['id']}: Lottie cue has no aligned onset.")
+    return {"action": "lottie", "target": "lottie", "at": at, "duration": min(spec["duration"], duration-at)}
+
+
 def validate_model(scene):
     storyboard = scene.get("storyboard", {})
     model = storyboard.get("model")
@@ -76,7 +141,15 @@ def validate_model(scene):
         raise ValueError(f"{sid}: model part IDs must be unique and cannot use camera or assembly.")
     if sum((a-b)**2 for a,b in zip(model["eye"], model["look"])) < 1:
         raise ValueError(f"{sid}: the camera must be at least one unit from its subject.")
+    tokens = _tokenize(scene["narration"])
     for part in model["parts"]:
+        animation = part.get("clipAnimation")
+        if animation is not None:
+            if part["shape"] != "glb":
+                raise ValueError(f"{sid}: clipAnimation requires a GLB part.")
+            phrase = _tokenize(animation["anchor"])
+            if not phrase or len(_phrase_starts(tokens, phrase)) < animation.get("occurrence", 1):
+                raise ValueError(f"{sid}: GLB animation anchor {animation['anchor']!r} is missing from narration.")
         if (part["shape"] == "glb") != ("asset" in part):
             raise ValueError(f"{sid}: GLB model parts require a library asset ID.")
         if part["shape"] == "loft":
@@ -109,6 +182,14 @@ def validate_model(scene):
             raise ValueError(f"{sid}: model cue {event['anchor']!r} is missing from narration.")
 
 
+def model_anchor_events(model):
+    """Existing motion cues plus opt-in clip cues for caption/recovery gates."""
+    return [*model.get("events", []), *(
+        {**part["clipAnimation"], "action": "clip-animation", "target": part["id"]}
+        for part in model.get("parts", []) if part.get("clipAnimation")
+    )]
+
+
 def model_events(scene, words, start, duration):
     events = []
     for event in scene["storyboard"]["model"].get("events", []):
@@ -117,6 +198,16 @@ def model_events(scene, words, start, duration):
         if at is None or at >= duration:
             raise ValueError(f"{scene['id']}: model cue {event['anchor']!r} has no aligned onset.")
         events.append({**event, "at": at, "duration": min(event.get("duration", .6), duration-at)})
+    for part in scene["storyboard"]["model"]["parts"]:
+        animation = part.get("clipAnimation")
+        if animation is None:
+            continue
+        at = resolve_anchor_time(animation["anchor"], words, scene["narration"], start, duration,
+                                 exact=True, occurrence=animation.get("occurrence", 1))
+        if at is None or at >= duration:
+            raise ValueError(f"{scene['id']}: GLB animation cue {animation['anchor']!r} has no aligned onset.")
+        events.append({"action": "clip-animation", "target": part["id"], "clip": animation["clip"],
+                       "at": at, "duration": min(animation["duration"], duration-at)})
     return sorted(events, key=lambda event: event["at"])
 
 
