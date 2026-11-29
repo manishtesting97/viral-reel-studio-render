@@ -3135,10 +3135,13 @@ def generate_visuals(
 
     # Write shared stylesheet and stage safe project-declared local assets (engine injects gsap/three vendors)
     for item in entries:
-        if item["component"] != "procedural-model":
+        if (item["component"] != "procedural-model" or (scene_id and item["id"] != scene_id)
+                or (item["assign"] or {}).get("mode") in {"image", "video"}):
             continue
         for part in item["scene"]["storyboard"]["model"]["parts"]:
             if part["shape"] == "glb":
+                if part["asset"] in asset_library.RECIPE_IDS and part["asset"] not in asset_library.catalog():
+                    asset_library.register_recipe(part["asset"])
                 source = asset_library.model_source(project, plan, part["asset"])
                 target = assets_dir / "models" / f'{part["asset"]}.glb'
                 if not target.resolve().is_relative_to(assets_dir.resolve()) or target.is_symlink():

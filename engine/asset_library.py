@@ -599,3 +599,123 @@ def put_scene(project, sid, value, plan, timing=None):
         slots[sid] = assignment(value, entries, scene_duration(scenes[sid]))
     save(project / SIDE, {"version": 1, "scenes": slots})
     return slots
+
+# Versioned original teaching geometry; only selected recipes are materialized.
+# IDs are reserved, stable across projects and independent of local catalog state.
+from hashlib import sha256
+import struct
+
+_RECIPES = {
+    'laptop': ('Technology', ('laptop', 'computer', 'docker', 'virtual machine'), [
+        ((0,0,0),(2.8,.14,1.8),(.25,.28,.32)), ((0,.86,-.85),(2.8,1.7,.12),(.18,.2,.24)),
+        ((0,.86,-.77),(2.55,1.45,.035),(.08,.3,.48)),
+        *[((x*.22,.09,z*.23),( .17,.035,.17),(.08,.09,.1)) for x in range(-5,6) for z in range(-2,2)],
+        ((0,.09,.65),(.85,.035,.35),(.43,.45,.48))]),
+    'container': ('Technology', ('docker','container','shipping'), [
+        ((0,0,0),(2.8,1.25,1.25),(.05,.36,.72)),
+        *[((x*.24,0,z),( .08,1.22,.08),(.09,.48,.86)) for x in range(-5,6) for z in (-.65,.65)],
+        ((1.43,0,0),(.08,1.2,1.2),(.08,.25,.48)), ((1.49,0,.33),(.04,1.05,.045),(.7,.74,.78)),
+        ((1.49,0,-.33),(.04,1.05,.045),(.7,.74,.78))]),
+    'smartphone': ('Technology', ('phone','smartphone','mobile','app'), [
+        ((0,0,0),(1.25,2.45,.15),(.16,.18,.22)), ((0,0,.085),(1.13,2.27,.025),(.07,.25,.42)),
+        ((0,1.03,.105),(.27,.08,.02),(.025,.025,.03))]),
+}
+RECIPE_IDS = {sha256(('vrs-original-teaching-v1:'+name).encode()).hexdigest()[:32]: name for name in _RECIPES}
+
+
+def recipe_inventory(project, config):
+    query = _terms(config['topic'] + ' ' + config.get('niche',''))
+    return [dict(id=aid, name=name.title()+' (stylized teaching model)', kind='model', format='glb',
+                 description='Original simplified 3D teaching geometry; not a photorealistic product.',
+                 category=_RECIPES[name][0], keywords=list(_RECIPES[name][1]), animationClips=[],
+                 source='VRS original procedural recipe v1', license='Original project-generated geometry')
+            for aid,name in RECIPE_IDS.items() if any(_terms(tag) in query for tag in _RECIPES[name][1])
+            and aid not in catalog()]
+
+
+def recipe_bytes(asset_id):
+    """Deterministic, self-contained GLB with flat face normals and PBR colors."""
+    name = RECIPE_IDS[asset_id]
+    parts = _RECIPES[name][2]
+    faces = [((1,0,0),[(1,-1,-1),(1,1,-1),(1,1,1),(1,-1,1)]),
+             ((-1,0,0),[(-1,-1,1),(-1,1,1),(-1,1,-1),(-1,-1,-1)]),
+             ((0,1,0),[(-1,1,-1),(-1,1,1),(1,1,1),(1,1,-1)]),
+             ((0,-1,0),[(-1,-1,1),(-1,-1,-1),(1,-1,-1),(1,-1,1)]),
+             ((0,0,1),[(-1,-1,1),(1,-1,1),(1,1,1),(-1,1,1)]),
+             ((0,0,-1),[(1,-1,-1),(-1,-1,-1),(-1,1,-1),(1,1,-1)])]
+    pos=[]; normals=[]
+    for normal, corners in faces:
+        for i in (0,1,2,0,2,3):
+            pos.extend(v*.5 for v in corners[i]); normals.extend(normal)
+    raw=struct.pack('<%sf'%len(pos),*pos)+struct.pack('<%sf'%len(normals),*normals)
+    colors=list(dict.fromkeys(p[2] for p in parts))
+    doc={'asset':{'version':'2.0','generator':'VRS original teaching recipe v1'},'scene':0,
+         'scenes':[{'nodes':list(range(len(parts)))}],
+         'nodes':[{'mesh':colors.index(c),'translation':list(t),'scale':list(s)} for t,s,c in parts],
+         'meshes':[{'primitives':[{'attributes':{'POSITION':0,'NORMAL':1},'material':i}]} for i in range(len(colors))],
+         'materials':[{'pbrMetallicRoughness':{'baseColorFactor':[*c,1],'metallicFactor':.25,'roughnessFactor':.45}} for c in colors],
+         'buffers':[{'byteLength':len(raw)}], 'bufferViews':[{'buffer':0,'byteOffset':0,'byteLength':len(pos)*4,'target':34962},
+                    {'buffer':0,'byteOffset':len(pos)*4,'byteLength':len(normals)*4,'target':34962}],
+         'accessors':[{'bufferView':0,'componentType':5126,'count':36,'type':'VEC3','min':[-.5]*3,'max':[.5]*3},
+                      {'bufferView':1,'componentType':5126,'count':36,'type':'VEC3'}]}
+    payload=json.dumps(doc,separators=(',',':')).encode(); payload+=b' '*(-len(payload)%4)
+    return struct.pack('<4sIII4s',b'glTF',2,28+len(payload)+len(raw),len(payload),b'JSON')+payload+struct.pack('<I4s',len(raw),b'BIN\0')+raw
+
+
+def register_recipe(asset_id, source=None):
+    """Register only exact original recipe bytes; never trust returned metadata."""
+    payload=recipe_bytes(asset_id)
+    if source is not None and (source.is_symlink() or not source.is_file() or source.stat().st_size != len(payload) or source.read_bytes()!=payload):
+        raise ValueError('Returned recipe model does not match the approved geometry.')
+    digest=sha256(payload).hexdigest()
+    entries=catalog(); name=RECIPE_IDS[asset_id]
+    if asset_id in entries:
+        item=entries[asset_id]
+        if item['sha256']!=digest or item['scope']!='global' or item['kind']!='model':
+            raise ValueError('Reserved recipe ID conflicts with existing asset.')
+    else:
+        item=dict(id=asset_id,scope='global',owner='',name=name.title(),filename=name+'.glb',format='glb',kind='model',
+                  description='Original stylized teaching model',category=_RECIPES[name][0],keywords=list(_RECIPES[name][1]),
+                  source='VRS original procedural recipe v1',license='Original project-generated geometry',sha256=digest,bytes=len(payload),animationClips=[])
+    target=original(item)
+    if target.is_symlink() or not target.resolve().is_relative_to(LIBRARY.resolve()):
+        raise ValueError('Unsafe recipe destination.')
+    if target.exists():
+        if hash_file(target)!=digest: raise ValueError('Recipe cache checksum mismatch.')
+    else:
+        target.parent.mkdir(parents=True,exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=target.parent,delete=False) as temp:
+            temp.write(payload); tmp=Path(temp.name)
+        try:
+            inspect_glb(tmp); tmp.replace(target)
+        finally: tmp.unlink(missing_ok=True)
+    if asset_id not in entries:
+        entries[asset_id]=item; save(LIBRARY/'catalog.json',{'version':1,'assets':entries})
+    return target
+
+
+def returned_recipes(project, plan, *, visuals=None):
+    """Validate selected recipe bytes before accepting or registering any returned asset."""
+    assignments = saved(project)
+    ids = {part["asset"] for scene in plan["scenes"]
+           if assignments.get(scene.get("id"), {}).get("mode") not in {"image", "video"}
+           for part in scene.get("storyboard", {}).get("model", {}).get("parts", [])
+           if part["shape"] == "glb" and part["asset"] in RECIPE_IDS}
+    root = visuals if visuals is not None else project / "visuals"
+    result = []
+    for aid in sorted(ids):
+        source = root / "assets" / "models" / f"{aid}.glb"
+        if not source.exists():
+            continue  # A partial/manual scene preparation need not return every model.
+        payload = recipe_bytes(aid)
+        if (source.is_symlink() or not source.is_file() or not source.resolve().is_relative_to(root.resolve())
+                or source.stat().st_size != len(payload) or source.read_bytes() != payload):
+            raise ValueError("Returned recipe model does not match the approved geometry.")
+        result.append((aid, source))
+    return result
+
+
+def register_returned_recipes(project, plan):
+    """Import only selected, staged recipe files from verified private delivery."""
+    for aid, source in returned_recipes(project, plan):
+        register_recipe(aid, source)

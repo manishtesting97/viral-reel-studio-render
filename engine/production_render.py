@@ -160,10 +160,9 @@ def stage_inputs(project, plan, timing, source, *, verify=False):
     if any(path.is_relative_to(source / "assets" / "sponsor-media") for path in assets):
         raise ValueError("assets/sponsor-media is reserved for staged sponsor logos.")
     lottie_used = any("lottie" in scene.get("storyboard", {}) and scene["id"] in scenes for scene in plan["scenes"])
-    if lottie_used and not LOTTIE_VENDOR.is_file():
-        raise ValueError("Pinned Lottie player missing; run locked npm installation on the rendering worker.")
-    revision = digest(Path(__file__), plan, timing, *([LOTTIE_VENDOR] if lottie_used else []),
-                 GSAP_VENDOR, THREE_VENDOR, {name: digest(path) for name, path in brand_files.items()},
+    # The controller and worker must calculate the same revision without local npm installs.
+    # The worker separately validates the actual installed modules before staging.
+    revision = digest(Path(__file__), plan, timing, ENGINE / "package-lock.json", lottie_used, {name: digest(path) for name, path in brand_files.items()},
                  {str(p.relative_to(source)): digest(p) for p in [*scenes.values(), *assets]},
                  *([assignments, {key: value["sha256"] for key, value in assigned.items()},
                     Path(asset_render.__file__)] if assignments else []), brand, style,
@@ -174,6 +173,11 @@ def stage_inputs(project, plan, timing, source, *, verify=False):
 def stage(project, plan, timing, source, preset, *, asset_project=None):
     revision, assignments, assigned, scenes, assets, brand, style, brand_files, sponsor, partners = stage_inputs(
         asset_project or project, plan, timing, source, verify=True)
+    vendor_files = [GSAP_VENDOR, THREE_VENDOR]
+    if any("lottie" in scene.get("storyboard", {}) and scene["id"] in scenes for scene in plan["scenes"]):
+        vendor_files.append(LOTTIE_VENDOR)
+    if any(not path.is_file() for path in vendor_files):
+        raise ValueError("Pinned rendering modules missing; run locked npm installation on the rendering worker.")
     key = digest(revision, preset)
     target = project / "renders" / key
     if (target / "index.html").is_file():
