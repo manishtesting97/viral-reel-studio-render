@@ -1062,6 +1062,22 @@ def runner_produce(job, phase):
 
 
 def produce_stage(job, phase):
+    """Retain the last verified checkpoint with diagnostics for private delivery."""
+    from production_plan import load, save
+
+    state_path = job / "delivery" / "state.json"
+    try:
+        _produce_stage(job, phase)
+    except (ValueError, OSError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError) as error:
+        if state_path.is_file():
+            state = load(state_path)
+            detail = str(error) if isinstance(error, ValueError) else type(error).__name__
+            save(state_path, {**state, "failedPhase": phase, "detail": detail[:4000]})
+        raise
+    return load(state_path)["status"]
+
+
+def _produce_stage(job, phase):
     from caption_review import current_caption_state, require_caption_timing
     from production_plan import PROJECTS, SCHEMA, align, load, save, validate
     from production_render import scene_prompts
@@ -1131,7 +1147,7 @@ def produce_stage(job, phase):
             return
         result = visual_generator.generate_visuals(project)
         if not result["validation"]["ok"]:
-            raise ValueError("Automatic scene validation failed.")
+            raise ValueError("Scene source validation failed. " + " ".join(result["validation"]["issues"]))
         scene_prompts(project, plan, timing)
         for name in ("visuals", "prompts"):
             shutil.copytree(project / name, delivery / name)
@@ -1142,7 +1158,7 @@ def produce_stage(job, phase):
     if phase != "capture":
         raise ValueError("Unexpected automatic production phase.")
     if state != "composed":
-        return
+        raise ValueError("Capture requires a verified composition checkpoint.")
     render_job = job / "capture"
     render_job.mkdir()
     archive = render_job / "render-input.zip"
@@ -1152,6 +1168,10 @@ def produce_stage(job, phase):
     save(render_job / "manifest.json", data)
     save(render_job / "transfer.json", transfer)
     runner_render(render_job)
+    for name in ("final.mp4", "visual-only.mp4", "captioned-silent.mp4", "captions.ass", "render-metrics.json"):
+        path = render_job / "delivery" / name
+        if not path.is_file() or not path.stat().st_size:
+            raise ValueError(f"Capture did not produce the required {name} output.")
     for path in (render_job / "delivery").iterdir():
         shutil.move(path, delivery / path.name)
     checkpoint("complete")
@@ -1182,7 +1202,17 @@ def receive_production(receipt, run, root, limit):
         raise ValueError("Automatic production checkpoint does not match the approved run.")
     if state.get("status") not in {"complete", "caption-review", "scene-review", "aligned", "composed", "recovery"}:
         raise ValueError("Unknown automatic production checkpoint.")
-    return result, state["status"]
+    status = state["status"]
+    required = {"alignment-report.json"} if status in {"caption-review", "recovery"} else set()
+    if status in {"aligned", "composed", "complete", "scene-review"}:
+        required.add("timeline.json")
+    if status in {"composed", "complete"}:
+        required.add("visual-config.json")
+    if status == "complete":
+        required.update(("final.mp4", "visual-only.mp4", "captioned-silent.mp4", "captions.ass", "render-metrics.json"))
+    if any(not (result / name).is_file() or not (result / name).stat().st_size for name in required):
+        raise ValueError("Private production checkpoint is missing required output files.")
+    return result, status
 
 
 def runner_upload(job):

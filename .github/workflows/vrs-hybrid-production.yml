@@ -170,17 +170,47 @@ jobs:
           umask 077
           bash engine/github_render_sandbox.sh recovery >/dev/null 2>&1 ||
             { echo 'Isolated caption recovery failed'; exit 1; }
+      - name: Check caption checkpoint before composition
+        id: composition_gate
+        if: ${{ steps.speech.outcome == 'success' }}
+        run: |
+          python3 - <<'PYTHON'
+          import json
+          import os
+          from pathlib import Path
+          status = json.loads((Path(os.environ["VRS_JOB"]) / "delivery/state.json").read_text())["status"]
+          if status not in {"aligned", "caption-review", "recovery"}:
+              raise SystemExit("Invalid caption checkpoint")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print(f"status={status}", file=out)
+          if status != "aligned":
+              print(f"Composition and capture skipped: {status}")
+          PYTHON
       - name: 05 · Generate assets and compose narration-driven motion graphics
         id: compose
-        if: ${{ steps.metadata.outputs.operation == 'produce' && steps.speech.outcome == 'success' }}
+        if: ${{ steps.composition_gate.outputs.status == 'aligned' }}
         continue-on-error: true
         run: |
           umask 077
           bash engine/github_render_sandbox.sh compose >/dev/null 2>&1 ||
-            { echo 'Isolated composition failed; retaining caption checkpoint'; exit 1; }
+            { echo '::warning::Composition failed; capture skipped and private checkpoint retained'; exit 1; }
+          python3 - <<'PYTHON'
+          import json
+          import os
+          from pathlib import Path
+          delivery = Path(os.environ["VRS_JOB"]) / "delivery"
+          status = json.loads((delivery / "state.json").read_text())["status"]
+          if status == "composed" and (delivery / "visual-config.json").is_file():
+              with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+                  print("ready=true", file=out)
+          elif status == "scene-review":
+              print("Capture skipped: scene review required")
+          else:
+              raise SystemExit("Composition returned without a verified checkpoint")
+          PYTHON
       - name: 06 · Capture with HyperFrames, encode with FFmpeg and verify CapCut media
         id: production_capture
-        if: ${{ steps.compose.outcome == 'success' }}
+        if: ${{ steps.compose.outcome == 'success' && steps.compose.outputs.ready == 'true' }}
         continue-on-error: true
         run: |
           umask 077
