@@ -5,6 +5,22 @@ import re
 import json
 import math
 
+def scene_transition_mode(scene: dict) -> str:
+    """Map authored transition text to a small, safe rendering vocabulary."""
+    explicit = scene.get("storyboard") or {}
+    intent = str(explicit.get("transitionIntent") or scene.get("visual", {}).get("transition") or "editorial")
+    token = re.sub(r"[^a-z0-9]+", " ", intent.lower()).strip()
+    if token in {"none", "instant"} or re.search(r"\bcut\b", token):
+        return "cut"
+    if re.search(r"\b(wipe|swipe|slide)\b", token):
+        return "wipe"
+    if re.search(r"\b(zoom|push|depth|parallax|perspective)\b", token):
+        return "depth"
+    if re.search(r"\b(fade|dissolve|crossfade)\b", token):
+        return "fade"
+    return "editorial"
+
+
 SEMANTIC_ACTIONS = (
     "reveal",
     "type",

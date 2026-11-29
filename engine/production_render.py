@@ -12,6 +12,7 @@ import tempfile
 import asset_library
 import asset_render
 import sponsorship
+from motion_choreography import scene_transition_mode
 from studio_paths import browser_path
 from preview_phase2 import EXPORT_PRESETS, EXPORTS, GSAP_VENDOR, THREE_VENDOR, group_captions
 from production_plan import BRAND_DIR, CACHE, ENGINE, digest, profiles, run, save, write
@@ -147,6 +148,36 @@ brandTimeline.from("#profile-outro strong,#profile-outro span,#profile-outro b",
   {{opacity:0,y:28,duration:0.34,stagger:0.075,ease:"power2.out"}}, {start}+0.18);
 """
     return header + outro, motion
+
+
+def transition_markup(plan, timing):
+    """Boundary-local accent wipes and neutral dips without overlapping native clips."""
+    authored = {scene["id"]: scene for scene in plan["scenes"]}
+    markup, motion = [], []
+    measured = timing["scenes"]
+    for index, (previous, current) in enumerate(zip(measured, measured[1:]), 1):
+        mode = scene_transition_mode(authored[current["id"]])
+        if mode not in {"wipe", "fade"}:
+            continue
+        boundary = float(current["start"])
+        if not math.isclose(float(previous["end"]), boundary, abs_tol=1e-5):
+            continue  # No transition over a deliberate gap.
+        half = min(0.18, (boundary - float(previous["start"])) * 0.20,
+                   (float(current["end"]) - boundary) * 0.20)
+        if half < 0.05:
+            continue
+        start = boundary - half
+        selector = f'#stage > .vrs-phase6-transition[data-boundary="{index}"]'
+        markup.append(f'<div class="vrs-phase6-transition" data-boundary="{index}" data-mode="{mode}" aria-hidden="true"></div>')
+        q = json.dumps(selector)
+        if mode == "wipe":
+            motion.append(f'tl.fromTo({q},{{opacity:1,xPercent:-101}},{{opacity:1,xPercent:101,duration:{2*half:.9f},ease:"power2.inOut",immediateRender:false}},{start:.9f});')
+            # Keep opacity zero before the sweep and after it, including backwards seeks.
+            motion.append(f'tl.set({q},{{opacity:0}},{boundary+half:.9f});')
+        else:
+            motion.append(f'tl.fromTo({q},{{opacity:0}},{{opacity:0.92,duration:{half:.9f},ease:"power1.in",immediateRender:false}},{start:.9f});')
+            motion.append(f'tl.to({q},{{opacity:0,duration:{half:.9f},ease:"power1.out"}},{boundary:.9f});')
+    return "".join(markup), "".join(motion)
 
 
 def stage_inputs(project, plan, timing, source, *, verify=False):
@@ -309,6 +340,8 @@ def stage(project, plan, timing, source, preset, *, asset_project=None):
     overlay, motion = profile_markup(brand, brand_urls.get("profile"), timing["scenes"][-1], render_duration, mobile=bool(mobile))
     disclosures, sponsor_motion = sponsorship.panels(target, sponsor, partners, timing, render_duration)
     asset_motion.append(sponsor_motion)
+    transitions, transition_motion = transition_markup(plan, timing)
+    asset_motion.append(transition_motion)
     write(target / "index.html", f"""<!doctype html>
 <html lang="{lang}"><meta charset="utf-8"><title>{escape(plan["topic"])}</title>
 <style>
@@ -347,6 +380,8 @@ body {{margin:0}}
 {asset_render.CSS if assigned else ""}
 {sponsorship.CSS if partners else ""}
 #profile-header,#profile-outro {{z-index:31}}
+.vrs-phase6-transition {{position:absolute;inset:0;z-index:30;pointer-events:none;opacity:0;background:var(--style-ground,#faf5f0)}}
+.vrs-phase6-transition[data-mode="wipe"] {{background:linear-gradient(110deg,var(--brand-accent,#ea580c),var(--style-ground,#faf5f0))}}
 #stage .vrs-media-badge {{position:absolute;top:var(--vrs-header-top,283px);right:68px;left:auto;
   z-index:30;display:flex;align-items:center;gap:10px;background:#fffef9;padding:10px 22px;
   border-radius:28px;font-size:22px}}
@@ -359,7 +394,7 @@ body {{margin:0}}
 </style>
 <main id="production" data-composition-id="production" data-start="0"
  data-duration="{render_duration:.9f}" data-width="{width}" data-height="{height}">
-<div id="stage" {"data-mobile-template" if mobile else ""} {"data-template-background" if "backgroundMode" in mobile else ""}>{''.join(layers)}{''.join(asset_layers)}{overlay}{disclosures}</div></main>
+<div id="stage" {"data-mobile-template" if mobile else ""} {"data-template-background" if "backgroundMode" in mobile else ""}>{''.join(layers)}{''.join(asset_layers)}{transitions}{overlay}{disclosures}</div></main>
 {''.join(scripts)}
 <script>
 if (document.getElementById("stage").style.getPropertyValue("--vrs-artwork-bottom")) {{
