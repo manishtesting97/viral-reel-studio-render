@@ -19,6 +19,18 @@ node=$(realpath "$(command -v node)")
 python=$(realpath "$(command -v python3)")
 python_home=$("$python" -c 'import sys; print(sys.base_prefix)')
 test "${python#"$python_home"/bin/}" != "$python"
+if [[ ${1:-} == acquire ]]; then
+  # The downloader shares networking only. Its only writable mount contains
+  # reviewed IDs and download output; the private job directory is absent.
+  exec bwrap --unshare-all --share-net --die-with-parent --new-session --clearenv \
+    --ro-bind /usr /usr --ro-bind /bin /bin --ro-bind /lib /lib --ro-bind /lib64 /lib64 \
+    --ro-bind /etc/ssl/certs /etc/ssl/certs --ro-bind /etc/resolv.conf /etc/resolv.conf \
+    --proc /proc --dev /dev --tmpfs /tmp --ro-bind "$engine" /engine \
+    --ro-bind "$python_home" "$python_home" --bind "$VRS_ASSET_IO" /assets \
+    --setenv PATH /usr/bin --setenv HOME /tmp --setenv LANG C.UTF-8 \
+    --setenv PYTHONDONTWRITEBYTECODE 1 --chdir /assets \
+    "$python" /engine/github_production.py acquire /assets
+fi
 ffmpeg=$(realpath "$(command -v ffmpeg)")
 ffprobe=$(realpath "$(command -v ffprobe)")
 if [[ ${1:-} == probe ]]; then

@@ -47,6 +47,224 @@ LICENSED_MODELS = (
 )
 
 
+# Reviewed public file variants. IDs are stable scene references, independent of the
+# provider URL, while each deployed catalog pins the exact bytes and license.
+REVIEWED_ASSETS = {
+    "ebda3fb610dc56b6aa6e506661a62d01": {
+        "name": "Wooden street lantern", "format": "glb", "kind": "model", "provider": "khronos",
+        "description": "Old wooden street light with detailed baked surface maps and a static fixture. "
+                       "Use for historical lighting or street furniture; no moving parts or clips.",
+        "keywords": ["lantern", "street light", "street lighting", "lamp post", "historical lighting"],
+        "author": "Microsoft (initial model by sbtron)",
+        "source": "https://github.com/KhronosGroup/glTF-Sample-Assets/blob/e124e8d8d7330a5372bc2b4d00d39a4a9d7997ea/Models/Lantern/README.md",
+        "download": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/e124e8d8d7330a5372bc2b4d00d39a4a9d7997ea/Models/Lantern/glTF-Binary/Lantern.glb",
+        "license": "CC0 1.0", "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "sha256": "a79458c4b02d695187a952f23a63b8bf278e7bc3d316a3c2a314f2d6974181f1", "bytes": 9564264,
+        "animationClips": [],
+    },
+    "19bb5ec303d65d4e975936ccd20f7ae5": {
+        "name": "Cutaway electric motor", "format": "jpg", "kind": "image", "provider": "commons",
+        "description": "Photograph of an open electric motor exposing the shaft, rotor and windings. "
+                       "Use as an annotated cutaway still, not as an animated or product-specific model.",
+        "keywords": ["electric motor", "electric motors", "motor cutaway", "rotor", "motor windings", "electromechanical"],
+        "author": "Nenad Stojković (Shixart1985)",
+        "source": "https://commons.wikimedia.org/wiki/File:Detailed_view_of_a_cutaway_electric_motor_showing_inner_components.jpg",
+        "download": "https://upload.wikimedia.org/wikipedia/commons/2/24/Detailed_view_of_a_cutaway_electric_motor_showing_inner_components.jpg",
+        "license": "CC BY 2.0", "licenseUrl": "https://creativecommons.org/licenses/by/2.0/",
+        "sha256": "2b383c54266e8b12b3badf0bd65df27db9ccfb3db2945127b4f51cf4d4718d7e", "bytes": 6779184,
+    },
+}
+REVIEWED_HOSTS = {"khronos": "raw.githubusercontent.com", "commons": "upload.wikimedia.org"}
+REVIEWED_LICENSES = {
+    "CC0 1.0": "https://creativecommons.org/publicdomain/zero/1.0/",
+    "CC BY 2.0": "https://creativecommons.org/licenses/by/2.0/",
+    "CC BY 4.0": "https://creativecommons.org/licenses/by/4.0/",
+}
+REVIEWED_COUNT = 4
+REVIEWED_BYTES = 32 * 1024**2
+REVIEWED_REQUEST = "asset-requests.json"
+
+
+def reviewed_record(ident):
+    item = record(ident, REVIEWED_ASSETS)
+    if (item["format"] not in {"glb", "png", "jpg", "webp"}
+            or item["kind"] != FORMATS[item["format"]][0]
+            or REVIEWED_LICENSES.get(item["license"]) != item["licenseUrl"]
+            or not item["author"] or not item["source"].startswith("https://")
+            or not re.fullmatch(r"[a-f0-9]{64}", item["sha256"])
+            or not 0 < item["bytes"] <= 24 * 1024**2):
+        raise ValueError("Invalid reviewed asset variant or license.")
+    return item
+
+
+def reviewed_path(ident):
+    item = reviewed_record(ident)
+    return Path("models" if item["kind"] == "model" else "reviewed") / f'{ident}.{item["format"]}'
+
+
+def verify_reviewed_file(ident, path, root):
+    item = reviewed_record(ident)
+    if (path.is_symlink() or not path.resolve().is_relative_to(root.resolve())
+            or not path.is_file() or path.stat().st_size != item["bytes"]
+            or hash_file(path) != item["sha256"]):
+        raise ValueError(f"Reviewed asset {item['name']} is missing or failed its pinned integrity check.")
+    return path
+
+
+def reviewed_source(ident):
+    path = original(reviewed_record(ident))
+    if path.exists() or path.is_symlink():
+        return verify_reviewed_file(ident, path, LIBRARY)
+    return None
+
+
+def reviewed_scene_ids(scene):
+    storyboard = scene.get("storyboard", {})
+    ids = {part["asset"] for part in storyboard.get("model", {}).get("parts", [])
+           if part.get("asset") in REVIEWED_ASSETS}
+    for layer in storyboard.get("artwork", {}).get("layers", []):
+        for shape in layer["shapes"]:
+            if "libraryAsset" in shape:
+                ident = shape["libraryAsset"]
+                if reviewed_record(ident)["kind"] != "image":
+                    raise ValueError("Artwork libraryAsset must name a reviewed raster image.")
+                ids.add(ident)
+    return ids
+
+
+def reviewed_plan_ids(plan, assignments):
+    ids = {ident for scene in plan["scenes"]
+           if assignments.get(scene.get("id"), {}).get("mode") not in {"image", "video"}
+           for ident in reviewed_scene_ids(scene)}
+    if len(ids) > REVIEWED_COUNT or sum(reviewed_record(i)["bytes"] for i in ids) > REVIEWED_BYTES:
+        raise ValueError("Selected reviewed assets exceed the per-production limit.")
+    return ids
+
+
+def reviewed_inventory(config):
+    query = _terms(config["topic"] + " " + config.get("niche", ""))
+    return [
+        {**item, "id": ident, "credit": reviewed_credit(item),
+         "availability": "cached" if reviewed_source(ident) else "hosted acquisition"}
+        for ident, item in REVIEWED_ASSETS.items() if any(_terms(tag) in query for tag in item["keywords"])
+    ]
+
+
+def reviewed_credit(item):
+    use = "Framed for this video." if item["kind"] == "image" else "Rendered for this video."
+    return (f'{item["name"]} by {item["author"]} ({item["source"]}), '
+            f'{item["license"]} ({item["licenseUrl"]}). {use}')
+
+def download_reviewed(ident, target):
+    """Fetch exact reviewed bytes. Decode and register only in the offline phase."""
+    from http.client import HTTPSConnection
+    from ipaddress import ip_address
+    import socket
+    import ssl
+    from urllib.parse import urlsplit
+
+    item = reviewed_record(ident)
+    url = urlsplit(item["download"])
+    if (url.scheme != "https" or url.netloc != REVIEWED_HOSTS.get(item["provider"])
+            or not url.path.startswith("/") or url.query or url.fragment
+            or re.search(r"[\\\x00-\x20\x7f]", url.path)):
+        raise ValueError("Invalid reviewed HTTPS endpoint.")
+    addresses = socket.getaddrinfo(url.hostname, 443, type=socket.SOCK_STREAM)
+    if not addresses or any(not ip_address(address[4][0]).is_global
+                            or ip_address(address[4][0]).is_multicast for address in addresses):
+        raise ValueError("Reviewed asset endpoint did not resolve to public unicast addresses.")
+
+    # GitHub-hosted IPv6 availability can differ from DNS publication.
+    addresses.sort(key=lambda result: result[0] != socket.AF_INET)
+    tls = ssl.create_default_context()
+
+    class PinnedConnection(HTTPSConnection):
+        def connect(self):
+            # Connect to the validated address directly, while retaining the original
+            # hostname for TLS SNI and certificate validation.
+            family, kind, protocol, _, address = addresses[0]
+            raw = socket.socket(family, kind, protocol)
+            try:
+                raw.settimeout(self.timeout)
+                raw.connect(address)
+                self.sock = tls.wrap_socket(raw, server_hostname=self.host)
+            except BaseException:
+                raw.close()
+                raise
+
+    connection = PinnedConnection(url.hostname, timeout=12, context=tls)
+    try:
+        connection.request("GET", url.path, headers={
+            "Accept-Encoding": "identity",
+            "User-Agent": "ViralReelStudio/1.0 (https://github.com/manishtesting97/viral-reel-studio-render)",
+        })
+        with connection.getresponse() as response:
+            if response.status != 200 or response.getheader("Content-Encoding", "identity") != "identity":
+                raise ValueError("Reviewed asset source returned an unsupported response or redirect.")
+            declared = response.getheader("Content-Length")
+            if declared is not None and declared != str(item["bytes"]):
+                raise ValueError("Reviewed asset source returned an unexpected file size.")
+            with target.open("xb") as dest:
+                remaining = item["bytes"]
+                while remaining:
+                    chunk = response.read(min(remaining, 1024**2))
+                    if not chunk:
+                        raise ValueError("Reviewed asset download ended early.")
+                    dest.write(chunk)
+                    remaining -= len(chunk)
+                if response.read(1):
+                    raise ValueError("Reviewed asset exceeds its pinned file size.")
+        verify_reviewed_file(ident, target, target.parent)
+    finally:
+        connection.close()
+
+
+def acquire_reviewed(folder):
+    """Downloader sandbox input is only a bounded list of reviewed IDs."""
+    request = folder / REVIEWED_REQUEST
+    if request.is_symlink() or request.stat().st_size > 1024:
+        raise ValueError("Invalid reviewed asset request.")
+    ids = load(request)
+    if (not isinstance(ids, list) or len(ids) > REVIEWED_COUNT
+            or any(not isinstance(i, str) for i in ids) or len(ids) != len(set(ids))
+            or sum(reviewed_record(i)["bytes"] for i in ids) > REVIEWED_BYTES):
+        raise ValueError("Invalid reviewed asset request inventory.")
+    with tempfile.TemporaryDirectory(dir=folder) as work:
+        staged = Path(work)
+        for ident in ids:
+            download_reviewed(ident, staged / reviewed_path(ident).name)
+        staged.rename(folder / "downloads")
+
+
+def register_reviewed(ident, source, root):
+    item = reviewed_record(ident)
+    verify_reviewed_file(ident, source, root)
+    existing = catalog().get(ident)
+    if existing and any(existing.get(key) != value for key, value in (
+            ("sha256", item["sha256"]), ("format", item["format"]), ("kind", item["kind"]),
+            ("scope", "global"), ("owner", ""),
+    )):
+        raise ValueError("Reviewed asset ID conflicts with the local catalog.")
+    if existing and reviewed_source(ident):
+        return
+    provenance = {key: item[key] for key in (
+        "name", "description", "keywords", "author", "source", "download", "license", "licenseUrl", "provider",
+    )}
+    provenance["modifications"] = "None to downloaded source bytes"
+    provenance["credit"] = reviewed_credit(item)
+    with source.open("rb") as stream:
+        upload(stream, item["bytes"], item["bytes"], reviewed_path(ident).name, "global", "",
+               provenance=provenance, asset_id=ident)
+
+
+def register_returned_reviewed(project, plan, visuals, *, scene_id=None):
+    assignments = saved(project)
+    scenes = [s for s in plan["scenes"] if scene_id is None or s["id"] == scene_id]
+    paths = [(ident, verify_reviewed_file(ident, visuals / "assets" / reviewed_path(ident), visuals))
+             for ident in sorted(reviewed_plan_ids({"scenes": scenes}, assignments))]
+    for ident, path in paths:
+        register_reviewed(ident, path, visuals)
+
 def _terms(value):
     return " " + " ".join(re.findall(r"[^\W_]+", value.casefold())) + " "
 
@@ -60,14 +278,17 @@ def relevant(project, config):
     for asset in catalog().values():
         if not visible(asset, project, config) or asset["kind"] not in {"model", "image", "video"}:
             continue
-        search = _terms(asset["name"] + " " + asset.get("description", ""))
+        name = _terms(asset["name"])
+        search = name + _terms(asset.get("description", ""))
         matches = sum(f" {w} " in search for w in words)
+        name_matches = sum(f" {w} " in name for w in words)
         exact = any(_terms(tag) in query for tag in asset.get("keywords", []))
         path = original(asset)
         if (exact or matches) and path.is_file() and not path.is_symlink():
-            ranked.append((int(exact), matches, asset))
-    ranked.sort(key=lambda row: (-row[0], -row[1], row[2]["name"], row[2]["id"]))
-    return [asset for _, _, asset in ranked[:6]]
+            recipe = asset["id"] in RECIPE_IDS
+            ranked.append((int(exact), name_matches, not recipe, matches, asset))
+    ranked.sort(key=lambda row: (*(-score for score in row[:4]), row[4]["name"], row[4]["id"]))
+    return [asset for *_, asset in ranked[:6]]
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -340,6 +561,11 @@ def inspect_glb(source):
 
 
 def model_source(project, plan, asset_id):
+    if asset_id in REVIEWED_ASSETS and reviewed_record(asset_id)["kind"] == "model":
+        source = reviewed_source(asset_id)
+        if source is None:
+            raise ValueError(f"Reviewed model {reviewed_record(asset_id)['name']} requires hosted acquisition.")
+        return source
     asset = record(asset_id, catalog())
     if asset["kind"] != "model" or not visible(asset, project, plan):
         raise ValueError(f"Model asset {asset_id} is unavailable to this project.")
@@ -402,7 +628,7 @@ def previews(source, folder, meta):
                "-map_metadata", "-1", "-movflags", "+faststart", folder / "preview.mp4")
 
 
-def upload(stream, length, maximum, filename, scope, owner, *, provenance=None, model_preview=None):
+def upload(stream, length, maximum, filename, scope, owner, *, provenance=None, model_preview=None, asset_id=None):
     scope_key(scope, owner)
     name = label(filename)
     if not name or name in {".", ".."} or PureWindowsPath(name).name != name or "/" in name or ":" in name:
@@ -426,7 +652,13 @@ def upload(stream, length, maximum, filename, scope, owner, *, provenance=None, 
         sha = hash_file(source)
         entries = catalog()
         meta = inspect(source, ext)
+        if asset_id in REVIEWED_ASSETS and meta.get("animationClips") != reviewed_record(asset_id).get("animationClips"):
+            raise ValueError("Reviewed asset clip inventory differs from its catalog entry.")
+        if asset_id in entries and (entries[asset_id]["sha256"] != sha
+                                    or (entries[asset_id]["scope"], entries[asset_id]["owner"]) != (scope, owner)):
+            raise ValueError("Asset ID conflicts with the existing catalog.")
         same = next((a for a in entries.values() if a["sha256"] == sha
+                     and (asset_id is None or a["id"] == asset_id)
                      and (a["scope"], a["owner"]) == (scope, owner)), None)
         if same:
             if meta["kind"] == "model" and "animationClips" in meta:
@@ -439,9 +671,11 @@ def upload(stream, length, maximum, filename, scope, owner, *, provenance=None, 
                     same["modelPreview"] = True
                 save(LIBRARY / "catalog.json", {"version": 1, "assets": entries})
             return {"asset": public(same), "duplicate": True}
-        asset = {"id": uuid4().hex, "scope": scope, "owner": owner, "name": name, "filename": name,
+        asset = {"id": asset_id or uuid4().hex, "scope": scope, "owner": owner, "name": name, "filename": name,
                  "description": "", "format": ext, "bytes": length, "sha256": sha, **meta}
         target = blob(asset)
+        if target.is_symlink() or not target.resolve().is_relative_to(LIBRARY.resolve()):
+            raise ValueError("Unsafe asset store destination.")
         if not target.exists():
             if meta["kind"] != "model":
                 previews(source, temp, meta)
