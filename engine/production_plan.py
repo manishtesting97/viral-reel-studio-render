@@ -238,13 +238,13 @@ def write_prompt(project, config, badge=None):
 
 def production_prompt(project, config, badge=None):
     from sponsorship import prompt_context
-    from asset_library import relevant
+    from asset_library import relevant, recipe_inventory
 
     brand, style = profiles(config, project=project)
     config = {key: config[key] for key in CONFIG}
     inventory = [{key: asset[key] for key in ("id", "name", "kind", "format", "description",
                                                "category", "source", "license", "credit", "animationClips") if key in asset}
-                 for asset in relevant(project, config)]
+                 for asset in [*relevant(project, config), *recipe_inventory(project, config)]]
     existing_plan = project / "plan.json"
     sponsor_context = prompt_context(project, load(existing_plan) if existing_plan.is_file() else None)
     prefs = preferences(director_state(project).get("preferences", {}))
