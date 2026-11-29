@@ -54,9 +54,10 @@ def timing_key(voice, plan):
     base["scenes"] = []
     for scene in plan["scenes"]:
         row = {key: value for key, value in scene.items() if key != "voice_direction"}
-        if {"artwork", "model", "limitation", "lottie"} & row.get("storyboard", {}).keys():
+        visual_fields = {"artwork", "model", "limitation", "lottie", "intentionalHolds"}
+        if visual_fields & row.get("storyboard", {}).keys():
             storyboard = {key: value for key, value in row.pop("storyboard").items()
-                          if key not in {"artwork", "model", "limitation", "lottie"}}
+                          if key not in visual_fields}
             if storyboard:
                 row["storyboard"] = storyboard
         base["scenes"].append(row)
@@ -238,13 +239,21 @@ def write_prompt(project, config, badge=None):
 
 def production_prompt(project, config, badge=None):
     from sponsorship import prompt_context
-    from asset_library import relevant, recipe_inventory
+    from asset_library import REVIEWED_ASSETS, RECIPE_IDS, relevant, recipe_inventory, reviewed_inventory
 
     brand, style = profiles(config, project=project)
     config = {key: config[key] for key in CONFIG}
-    inventory = [{key: asset[key] for key in ("id", "name", "kind", "format", "description",
-                                               "category", "source", "license", "credit", "animationClips") if key in asset}
-                 for asset in [*relevant(project, config), *recipe_inventory(project, config)]]
+    inventory = []
+    cached = [asset for asset in relevant(project, config) if asset["id"] not in REVIEWED_ASSETS]
+    for asset in [*cached, *recipe_inventory(project, config), *reviewed_inventory(config)]:
+        fields = ("id", "name", "kind", "format", "description", "category", "source",
+                  "license", "licenseUrl", "author", "credit", "animationClips", "availability")
+        item = {key: asset[key] for key in fields if key in asset}
+        if asset["id"] in RECIPE_IDS:
+            item["fidelity"] = "stylized teaching geometry"
+        elif "availability" not in item:
+            item["availability"] = "cached"
+        inventory.append(item)
     existing_plan = project / "plan.json"
     sponsor_context = prompt_context(project, load(existing_plan) if existing_plan.is_file() else None)
     prefs = preferences(director_state(project).get("preferences", {}))
@@ -338,7 +347,14 @@ def production_prompt(project, config, badge=None):
           "storyboard.artwork for original diagrams and interfaces, storyboard.lottie for bounded shape animation, "
           "or an actual assigned media asset. Use the approved CTA component only for the closing CTA. "
           "Do not use a generic stock component merely because the topic contains a keyword. "
-          "Describe the initial state, visible action and resulting state; encode them in actual named parts or layers and exact spoken anchors. "
+          "Start with the recognizable subject already readable. Walk the final narration from opening through payoff: "
+          "for each change in the explanation, identify what changes on screen, where the eye follows, and what result stays visible. "
+          "Encode those beats in actual named parts or layers and exact spoken anchors. Let assembly reach contact, "
+          "let a marker arrive at its destination, and show the result before cutting. Place action onsets early enough to finish within the scene. "
+          "Use supported camera moves to show a new relationship and coordinate them with the primary action; avoid constant motion and arbitrary event counts. "
+          "Use storyboard.intentionalHolds only for a purposeful reading or impact pause in an authored scene: "
+          "from and optional until take an exact spoken anchor and optional occurrence, with a short reason. Omit until to hold through the scene cut. "
+          "Do not use a hold to cover a missing explanatory action. "
           "The visual.camera and animation.instruction prose alone does not implement a custom camera or choreography: "
           "use model.eye/look/fov and model.events, or artwork.events and named layers for executable movement. "
           "Use model.lighting studio for balanced product views, soft for gentle material separation, contrast for strong rim-lit technical views; "
@@ -353,6 +369,10 @@ def production_prompt(project, config, badge=None):
           "Check silhouette, scale, topology, label legibility, contrast and caption clearance in every scene. "
           "Use variation in framing and motion driven by the explanation rather than repetitive cards, orbits or decorative effects. "
           "For each scene, choose one thing the viewer should understand, the objects they must recognize, the relationship between them, and the visible result. "
+          "Vary scale and viewpoint with the explanation: establish the whole, then isolate a working interface, cutaway or meaningful comparison. "
+          "Use artwork.framing [x,y,width,height] to crop deliberately inside the 944 by 760 SVG canvas. "
+          "Keep the subject and labels visible before and after each move, with a large readable silhouette and room for captions. "
+          "A model label may name a part in target and use a part-local position to stay attached as it moves. "
           "Start with a recognizable silhouette, working parts, and a clear point of contact. Use scale, occlusion and material contrast to separate adjacent pieces. "
           "For physical connections, show both ports, connector bodies and a cable with a plausible bend and thickness. "
           "For logical flows, draw a clear route between labeled endpoints and send distinct request and response markers in opposite directions on that route. "
@@ -363,8 +383,16 @@ def production_prompt(project, config, badge=None):
           "Use assigned imagery with relevant framing and movement. If no faithful alternative exists, identify the exact needed asset in storyboard.limitation. "
           "For subjects that benefit from depth or moving parts, "
           "supply storyboard.model with named rounded-box, box, sphere, cylinder, torus, loft or tube parts. "
+          "For a hollow shaft, sleeve or bearing race use a cylinder with bore equal to inner diameter divided by outer diameter. "
           "For a supplied self-contained GLB use shape glb with its exact library ID in asset. Size is its maximum fit box. "
           "Supply color for schema compatibility; the GLB retains its materials. Use only exact IDs from availableVisualAssets. "
+          "Choose a close subject and feature match; prefer a suitable cached asset. An item marked hosted acquisition "
+          "can be fetched in automatic GitHub production when it is bound in the plan. Bind reviewed GLB IDs with "
+          "model.parts[].asset, and reviewed raster IDs with the libraryAsset field of an artwork image shape. "
+          "A libraryAsset image is a still; animate its containing named layer or explain details with separate anchored layers. "
+          "Do not include it in scene assets or supply a filename for that shape. Use original SVG or procedural geometry "
+          "when it explains a relationship more faithfully. Specify the missing asset in storyboard.limitation when no faithful route exists. "
+          "Studio includes applicable credit from verified assets in the publication text. "
           "For an explicitly listed GLB animation clip, optionally add part.clipAnimation with clip (zero-based inventory index), "
           "anchor (exact spoken phrase), duration (seconds) and optional occurrence. Play once and hold its final pose. "
           "Do not guess clip indices or invent animations; use existing move/rotate/camera-orbit events for static models. "
@@ -457,7 +485,7 @@ def save_director(project, plan, selected, edited=None):
 
 
 def import_plan(project, plan):
-    from motion_choreography import validate_artwork, validate_model, validate_lottie
+    from motion_choreography import validate_scene_motion
 
     validate(plan, load(SCHEMA))
     brief = load(project / "brief.json")
@@ -467,9 +495,7 @@ def import_plan(project, plan):
     scene_ids, audio_ids = {"production", "stage"}, set()
     for scene in plan["scenes"]:
         validate_scene(scene)
-        validate_artwork(scene)
-        validate_model(scene)
-        validate_lottie(scene)
+        validate_scene_motion(scene)
         sid = scene["id"]
         if sid in scene_ids or not math.isclose(scene["start"], expected, abs_tol=1e-6):
             raise ValueError(f"{sid}: duplicate ID or discontinuous scene timeline.")
@@ -498,15 +524,27 @@ def extract(project, plan):
     write(project / "voiceover.txt", clean_narration(plan))
     write(project / "voiceover-expressive.txt", view["expressive"])
     save(project / "scenes.json", plan["scenes"])
-    from asset_library import catalog
+    from asset_library import (catalog, REVIEWED_ASSETS, reviewed_credit, reviewed_path,
+                               reviewed_plan_ids, reviewed_record, saved, verify_reviewed_file)
 
+    assignments = saved(project)
     model_ids = {part["asset"] for scene in plan["scenes"]
+                 if assignments.get(scene["id"], {}).get("mode") not in {"image", "video"}
                  for part in scene.get("storyboard", {}).get("model", {}).get("parts", [])
                  if part["shape"] == "glb"}
     assets = catalog() if model_ids else {}
     instagram = dict(plan["instagram"])
-    for ident in sorted(model_ids):
-        credit = assets.get(ident, {}).get("credit")
+    visuals = project / "visuals"
+    bound = reviewed_plan_ids(plan, assignments)
+    for ident in sorted((model_ids - REVIEWED_ASSETS.keys()) | bound):
+        if ident in bound:
+            path = visuals / "assets" / reviewed_path(ident)
+            if not path.is_file():
+                continue
+            verify_reviewed_file(ident, path, visuals)
+            credit = reviewed_credit(reviewed_record(ident))
+        else:
+            credit = assets.get(ident, {}).get("credit")
         if credit and credit not in instagram["post"]:
             instagram["post"] += "\n\n" + credit
     save(project / "instagram.json", instagram)

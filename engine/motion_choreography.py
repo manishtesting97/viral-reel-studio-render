@@ -135,7 +135,8 @@ def lottie_event(scene, words, start, duration):
                              exact=True, occurrence=spec.get("occurrence", 1))
     if at is None or at >= duration:
         raise ValueError(f"{scene['id']}: Lottie cue has no aligned onset.")
-    return {"action": "lottie", "target": "lottie", "at": at, "duration": min(spec["duration"], duration-at)}
+    return {"action": "lottie", "target": "lottie", "at": at,
+            "duration": min(spec["duration"], duration-at), "requestedDuration": spec["duration"]}
 
 
 def validate_model(scene):
@@ -155,10 +156,21 @@ def validate_model(scene):
     ids = {part["id"] for part in model["parts"]}
     if ids & {"camera", "assembly"} or len(ids) != len(model["parts"]):
         raise ValueError(f"{sid}: model part IDs must be unique and cannot use camera or assembly.")
+    if any("target" in label and label["target"] not in ids for label in model.get("labels", [])):
+        raise ValueError(f"{sid}: model label target must name a part.")
     if sum((a-b)**2 for a,b in zip(model["eye"], model["look"])) < 1:
         raise ValueError(f"{sid}: the camera must be at least one unit from its subject.")
+    from asset_library import REVIEWED_ASSETS, reviewed_record
+
     tokens = _tokenize(scene["narration"])
     for part in model["parts"]:
+        if part.get("asset") in REVIEWED_ASSETS:
+            item = reviewed_record(part["asset"])
+            if item["kind"] != "model":
+                raise ValueError(f"{sid}: a GLB part needs a reviewed model ID.")
+            clip = part.get("clipAnimation")
+            if clip is not None and clip["clip"] >= len(item.get("animationClips", [])):
+                raise ValueError(f"{sid}: reviewed model has no selected animation clip.")
         animation = part.get("clipAnimation")
         if animation is not None:
             if part["shape"] != "glb":
@@ -168,6 +180,8 @@ def validate_model(scene):
                 raise ValueError(f"{sid}: GLB animation anchor {animation['anchor']!r} is missing from narration.")
         if (part["shape"] == "glb") != ("asset" in part):
             raise ValueError(f"{sid}: GLB model parts require a library asset ID.")
+        if "bore" in part and part["shape"] != "cylinder":
+            raise ValueError(f"{sid}: bore applies only to cylinder geometry.")
         if part["shape"] == "loft":
             rings = part.get("sections", [])
             if (len(rings) < 2 or any(min(ring[3:]) < .005 for ring in rings)
@@ -213,7 +227,8 @@ def model_events(scene, words, start, duration):
                                  exact=True, occurrence=event.get("occurrence", 1))
         if at is None or at >= duration:
             raise ValueError(f"{scene['id']}: model cue {event['anchor']!r} has no aligned onset.")
-        events.append({**event, "at": at, "duration": min(event.get("duration", .6), duration-at)})
+        requested = event.get("duration", .6)
+        events.append({**event, "at": at, "duration": min(requested, duration-at), "requestedDuration": requested})
     for part in scene["storyboard"]["model"]["parts"]:
         animation = part.get("clipAnimation")
         if animation is None:
@@ -223,7 +238,8 @@ def model_events(scene, words, start, duration):
         if at is None or at >= duration:
             raise ValueError(f"{scene['id']}: GLB animation cue {animation['anchor']!r} has no aligned onset.")
         events.append({"action": "clip-animation", "target": part["id"], "clip": animation["clip"],
-                       "at": at, "duration": min(animation["duration"], duration-at)})
+                       "at": at, "duration": min(animation["duration"], duration-at),
+                       "requestedDuration": animation["duration"]})
     return sorted(events, key=lambda event: event["at"])
 
 
@@ -242,6 +258,10 @@ def validate_artwork(scene):
     validate(artwork, rule, f"{sid}.storyboard.artwork", schema=schema)
     if scene["visual"]["type"] in {"three", "canvas"}:
         raise ValueError(f"{sid}: this artwork uses SVG. Use supplied media or a reviewed composition for true 3D or canvas.")
+    if "framing" in artwork:
+        x, y, width, height = artwork["framing"]
+        if width < 236 or height < 190 or x + width > 944 or y + height > 760:
+            raise ValueError(f"{sid}: artwork framing must fit the canvas and cover at least a quarter of each axis.")
     layers = {layer["id"]: layer["shapes"] for layer in artwork["layers"]}
     if len(layers) != len(artwork["layers"]):
         raise ValueError(f"{sid}: artwork layer IDs must be unique.")
@@ -249,8 +269,10 @@ def validate_artwork(scene):
         for shape in shapes:
             kind = shape["type"]
             required = {"rect": {"box"}, "ellipse": {"box"}, "path": {"d"},
-                        "text": {"box", "text", "size"}, "image": {"box", "asset"}}[kind]
+                        "text": {"box", "text", "size"}, "image": {"box"}}[kind]
             allowed = {"type"} | required
+            if kind == "image":
+                allowed |= {"asset", "libraryAsset"}
             if kind != "image":
                 allowed |= {"fill", "stroke", "strokeWidth"}
             if kind == "rect":
@@ -266,9 +288,16 @@ def validate_artwork(scene):
                     (kind == "text" and (w or h or y + shape["size"] > 760)) or
                     (kind != "text" and (w <= 0 or h <= 0))):
                 raise ValueError(f"{sid}: artwork {kind} is outside the 944 × 760 illustration canvas or has an invalid size.")
-            if kind == "image" and (shape["asset"] not in scene.get("assets", []) or
-                                    not re.search(r"\.(png|jpe?g|webp)$", shape["asset"], re.I)):
-                raise ValueError(f"{sid}: artwork images need a local PNG, JPG or WebP listed in scene assets.")
+            if kind == "image":
+                if ("asset" in shape) == ("libraryAsset" in shape):
+                    raise ValueError(f"{sid}: artwork image needs exactly one local file or reviewed library ID.")
+                if "libraryAsset" in shape:
+                    from asset_library import reviewed_record
+                    if reviewed_record(shape["libraryAsset"])["kind"] != "image":
+                        raise ValueError(f"{sid}: artwork libraryAsset must name a reviewed raster image.")
+                elif (shape["asset"] not in scene.get("assets", []) or
+                        not re.search(r"\.(png|jpe?g|webp)$", shape["asset"], re.I)):
+                    raise ValueError(f"{sid}: artwork images need a local PNG, JPG or WebP listed in scene assets.")
     tokens = _tokenize(scene["narration"])
     for ev in artwork.get("events", []):
         action, target = ev["action"], ev["target"]
@@ -295,6 +324,80 @@ def validate_artwork(scene):
                 raise ValueError(f"{sid}: artwork anchor {ev['anchor']!r} is missing from the narration.")
         elif "at" not in ev or ev["at"] >= scene["end"] - scene["start"]:
             raise ValueError(f"{sid}: artwork event {action} needs a spoken anchor or an in-scene time.")
+
+
+def validate_scene_motion(scene):
+    storyboard = scene.get("storyboard", {})
+    routes = {"artwork", "model", "lottie"} & storyboard.keys()
+    if len(routes) > 1:
+        raise ValueError(f"{scene['id']}: choose one primary scene visual.")
+    validate_artwork(scene)
+    validate_model(scene)
+    validate_lottie(scene)
+    holds = storyboard.get("intentionalHolds", [])
+    if holds and not routes:
+        raise ValueError(f"{scene['id']}: intentional holds require an authored visual.")
+    spoken = _tokenize(scene["narration"])
+    for hold in holds:
+        positions = []
+        for key in ("from", "until"):
+            cue = hold.get(key)
+            if cue is None:
+                positions.append(len(spoken))
+                continue
+            phrase = _tokenize(cue["anchor"])
+            matches = _phrase_starts(spoken, phrase) if phrase else []
+            occurrence = cue.get("occurrence", 1)
+            if len(matches) < occurrence:
+                raise ValueError(f"{scene['id']}: hold cue {cue['anchor']!r} is missing from narration.")
+            positions.append(matches[occurrence - 1])
+        if positions[0] >= positions[1]:
+            raise ValueError(f"{scene['id']}: intentional hold must end after it starts.")
+
+
+def motion_review(scene, component, events, words, start, duration):
+    """Describe authored coverage separately from visible-frame verification."""
+    if component not in {"semantic-artwork", "procedural-model", "lottie-vector"}:
+        return {}
+    holds = []
+    warnings = []
+    for hold in scene["storyboard"].get("intentionalHolds", []):
+        bounds = [
+            resolve_anchor_time(cue["anchor"], words, scene["narration"], start, duration,
+                                exact=True, occurrence=cue.get("occurrence", 1)) if cue else duration
+            for cue in (hold["from"], hold.get("until"))
+        ]
+        if None in bounds or bounds[0] >= bounds[1]:
+            warnings.append(f"Hold {hold['reason']!r} has no usable aligned interval.")
+        else:
+            holds.append({"start": bounds[0], "end": bounds[1], "reason": hold["reason"]})
+
+    windows = []
+    channels = {}
+    for event in events:
+        at, length = event["at"], event["duration"]
+        action, target = event["action"], event["target"]
+        finish = at + length
+        if event.get("requestedDuration", length) - length > 0.001:
+            warnings.append(f"{action} on {target} is shortened by the scene cut.")
+        if any(min(finish, h["end"]) - max(at, h["start"]) > 0.001 for h in holds):
+            warnings.append(f"{action} on {target} overlaps an intentional hold.")
+        channel = {
+            "camera-orbit": "camera", "sequence": "move", "reveal": "visibility",
+            "hide": "visibility", "exit": "visibility", "highlight": "scale", "pulse": "scale",
+        }.get(action, action)
+        key = ("artwork" if action == "focus" else target, channel)
+        if channels.get(key, 0) - at > 0.001:
+            warnings.append(f"{action} on {target} overlaps another action on the same control.")
+        channels[key] = max(channels.get(key, 0), finish)
+        windows.append((at, finish))
+    gaps = []
+    cursor = 0.0
+    for left, right in sorted(windows + [(h["start"], h["end"]) for h in holds] + [(duration, duration)]):
+        if left - cursor >= 1.0:
+            gaps.append([round(cursor, 3), round(left, 3)])
+        cursor = max(cursor, right)
+    return {"holds": holds, "gapsWithoutAuthoredMotion": gaps, "warnings": warnings}
 
 
 def resolve_anchor_time(
@@ -402,7 +505,8 @@ def compile_scene_storyboard(
             duration = min(float(event.get("duration", 0.36)), scene_dur - at)
             if duration <= 0:
                 raise ValueError(f"{scene['id']}: artwork event {event['action']} falls outside the measured scene.")
-            resolved.append({**event, "at": at, "duration": duration})
+            resolved.append({**event, "at": at, "duration": duration,
+                             "requestedDuration": float(event.get("duration", .36))})
         return {**explicit, "events": sorted(resolved, key=lambda ev: ev["at"])}
 
     def anchor(cands, ratio, min_after=0.0):

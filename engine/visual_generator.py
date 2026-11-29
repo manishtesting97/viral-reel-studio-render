@@ -12,8 +12,8 @@ import time
 
 import asset_library
 from motion_choreography import (compile_scene_storyboard, model_events,
-                                 validate_artwork, validate_model, validate_lottie, lottie_data, lottie_event,
-                                 scene_transition_mode)
+                                 validate_scene_motion, lottie_data, lottie_event,
+                                 motion_review, scene_transition_mode)
 from production_plan import BRAND_DIR, STYLE_LIB, digest, load, profiles, save, write
 import production_render
 import sponsorship
@@ -769,6 +769,8 @@ def select_component(
                         or scene.get("storyboard", {}).get("composition") == "creator_cta_outro"
                         or re.search(r"\bfollow\b.*@", heading)):
             return "creator_cta_outro"
+    if (assignment or {}).get("mode") in {"image", "video"}:
+        return "media_spotlight"
     if "lottie" in scene.get("storyboard", {}):
         return "lottie-vector"
     if "model" in scene.get("storyboard", {}):
@@ -939,11 +941,14 @@ def _artwork_markup(storyboard):
                 marks.append(f'<text x="{x}" y="{y}" dominant-baseline="hanging" font-size="{shape["size"]}" '
                              f'font-weight="700" {attrs}>{escape(shape["text"])}</text>')
             else:
-                marks.append(f'<image href="assets/{escape(shape["asset"])}" {bounds}/>')
+                filename = (asset_library.reviewed_path(shape["libraryAsset"]).as_posix()
+                            if "libraryAsset" in shape else shape["asset"])
+                marks.append(f'<image href="assets/{escape(filename)}" {bounds}/>')
         opacity = 0 if initially_hidden.get(layer["id"]) else 1
         layers.append(f'<g data-ev="{layer["id"]}" opacity="{opacity}">{"".join(marks)}</g>')
+    framing = " ".join(map(str, storyboard["artwork"].get("framing", [0, 0, 944, 760])))
     return ('<div class="vrs-auto-stage" style="height:auto;flex:1">'
-            '<svg class="vrs-semantic-artwork" width="100%" height="100%" viewBox="0 0 944 760" '
+            f'<svg class="vrs-semantic-artwork" width="100%" height="100%" viewBox="{framing}" '
             'aria-hidden="true" style="flex:1;min-height:0;overflow:hidden">'
             + "".join(layers) + '</svg></div>')
 
@@ -1026,9 +1031,13 @@ def _common_js_setup(sid: str, beats: list[dict], extra_js: str = "", storyboard
     const cur = root.querySelector(".vrs-cursor-ptr");
     if (cur) tl.set(cur, {{opacity:0}}, scene.start);
     const artwork = root.querySelector(".vrs-semantic-artwork");
+    const artworkView = artwork?.getAttribute("viewBox");
     evList.forEach((ev) => {{
       const el = root.querySelector('[data-ev="' + ev.target + '"]');
-      if (!el) return;
+      if (!el) {{
+        if (artwork) throw new Error("Missing artwork target " + ev.target);
+        return;
+      }}
       if (artwork) {{
         const t = scene.start + ev.at;
         const duration = ev.duration;
@@ -1051,10 +1060,12 @@ def _common_js_setup(sid: str, beats: list[dict], extra_js: str = "", storyboard
           tl.to(el, {{scale:1.08, transformOrigin:"50% 50%", duration:duration/2, yoyo:true, repeat:1}}, t);
         }} else if (ev.action === "focus") {{
           const box = el.getBBox();
-          const x = gsap.utils.clamp(0, 104, box.x + box.width/2 - 420);
-          const y = gsap.utils.clamp(0, 84, box.y + box.height/2 - 338);
-          tl.fromTo(artwork, {{attr:{{viewBox:"0 0 944 760"}}}},
-            {{attr:{{viewBox:x+" "+y+" 840 676"}}, duration:duration/2, yoyo:true, repeat:1,
+          const [left, top, width, height] = artworkView.split(" ").map(Number);
+          const zoomWidth = width * .89, zoomHeight = height * .89;
+          const x = gsap.utils.clamp(left, left + width - zoomWidth, box.x + box.width/2 - zoomWidth/2);
+          const y = gsap.utils.clamp(top, top + height - zoomHeight, box.y + box.height/2 - zoomHeight/2);
+          tl.fromTo(artwork, {{attr:{{viewBox:artworkView}}}},
+            {{attr:{{viewBox:[x,y,zoomWidth,zoomHeight].join(" ")}}, duration:duration/2, yoyo:true, repeat:1,
               ease:"power2.inOut", immediateRender:false}}, t);
         }} else if (ev.action === "move") {{
           tl.set(el, {{opacity:1}}, t);
@@ -1076,8 +1087,8 @@ def _common_js_setup(sid: str, beats: list[dict], extra_js: str = "", storyboard
             const dx = dBBox.x + dBBox.width/2 - sBBox.x - sBBox.width/2;
             const dy = dBBox.y + dBBox.height/2 - sBBox.y - sBBox.height/2;
             tl.set(el, {{x:0, y:0}}, t);
-            tl.to(el, {{x:dx, y:dy, duration, ease:"power2.inOut"}}, t);
             const fade = Math.min(0.12, duration / 3);
+            tl.to(el, {{x:dx, y:dy, duration:duration-fade, ease:"power2.inOut"}}, t);
             tl.to(el, {{opacity:0, duration:fade}}, t + duration - fade);
           }}
         }} else {{
@@ -1335,12 +1346,12 @@ def _procedural_script(sid, model, events, scale=None):
     renderer.shadowMap.type = T.PCFSoftShadowMap;
     mount.append(renderer.domElement);
 """ + _studio_environment_script() + r"""
-    const labels = (model.labels || []).map(({position,text}) => {
+    const labels = (model.labels || []).map(({position,text,target}) => {
       const element = document.createElement("span");
       element.className = "vrs-model-label";
       element.textContent = text;
       mount.append(element);
-      return {element, position:new T.Vector3().fromArray(position)};
+      return {element, target, position:new T.Vector3().fromArray(position)};
     });
     const projection = new T.Vector3();
     const studio = model.parts.some(part => ["glb", "rounded-box"].includes(part.shape));
@@ -1493,7 +1504,18 @@ def _procedural_script(sid, model, events, scale=None):
         geometry = new T.SphereGeometry(0.5,32,18);
         geometry.scale(x,y,z);
       } else if (part.shape === "cylinder") {
-        geometry = new T.CylinderGeometry(0.5,0.5,y,32);
+        if (part.bore) {
+          const rim = new T.Shape();
+          const hole = new T.Path();
+          rim.absarc(0,0,.5,0,Math.PI*2,false);
+          hole.absarc(0,0,.5*part.bore,0,Math.PI*2,true);
+          rim.holes.push(hole);
+          geometry = new T.ExtrudeGeometry(rim,{depth:y,bevelEnabled:false,curveSegments:24});
+          geometry.translate(0,0,-y/2);
+          geometry.rotateX(-Math.PI/2);
+        } else {
+          geometry = new T.CylinderGeometry(.5,.5,y,32);
+        }
         geometry.scale(x,1,z);
       } else {
         geometry = new T.TorusGeometry((x-z)/2,z/2,12,40);
@@ -1595,9 +1617,13 @@ def _procedural_script(sid, model, events, scale=None):
       }
       renderer.render(world,camera);
       const scale = Math.min(mount.clientWidth / width, mount.clientHeight / height);
-      for (const {element,position} of labels) {
-        projection.copy(position).project(camera);
-        element.hidden = Math.abs(projection.x) > .89 || Math.abs(projection.y) > .9 || Math.abs(projection.z) > 1;
+      for (const {element,position,target} of labels) {
+        projection.copy(position);
+        const part = target ? parts.get(target) : null;
+        if (part) projection.applyMatrix4(part.matrixWorld);
+        projection.project(camera);
+        element.hidden = (part && part.scale.x <= .001) ||
+          Math.abs(projection.x) > .89 || Math.abs(projection.y) > .9 || Math.abs(projection.z) > 1;
         element.style.left = (mount.clientWidth + projection.x * width * scale) / 2 + "px";
         element.style.top = (mount.clientHeight - projection.y * height * scale) / 2 + "px";
       }
@@ -2037,7 +2063,7 @@ def _render_component_html_and_js(
     blob_low = f"{sid} {heading} {desc} {narr}".lower()
     s_start = float(scene.get("start", 0) if actual_start is None else actual_start)
     s_dur = float((scene.get("end", 5) - scene.get("start", 0)) if actual_dur is None else actual_dur)
-    if component not in {"semantic-artwork", "lottie-vector"}:
+    if component not in {"semantic-artwork", "procedural-model", "lottie-vector"}:
         s_dur = max(1.2, s_dur)
     storyboard = compile_scene_storyboard(
         scene,
@@ -2780,6 +2806,11 @@ def _render_component_html_and_js(
     js_doc = _common_js_setup(sid, scene.get("animation", []), extra_js, storyboard=storyboard)
     if component == "procedural-model":
         storyboard["events"] = events
+    elif component == "lottie-vector":
+        storyboard["events"] = [event]
+    review = motion_review(scene, component, storyboard.get("events", []), scene_words or [], s_start, s_dur)
+    if review:
+        storyboard["motionReview"] = review
     return html_doc, js_doc, storyboard
 
 
@@ -3083,6 +3114,8 @@ def visual_status(project: Path, plan: dict | None, timing: dict | None) -> dict
             "hasJs": js_exists,
             "status": status,
             "stale": stale,
+            **({"motionReview": saved_meta["motionReview"]}
+               if not stale and status == "auto-generated" and "motionReview" in saved_meta else {}),
         })
 
     val = validate_visual_sources(project, plan, source_dir, assignments, cfg) if source_dir.is_dir() else {"ok": False, "issues": ["Generate visuals or create reviewed HTML sources first."], "sceneCount": 0}
@@ -3138,9 +3171,7 @@ def generate_visuals(
             continue
         if storyboard.get("limitation"):
             raise ValueError(f"{item['id']}: {storyboard['limitation']} Use supplied media or a reviewed custom scene.")
-        validate_artwork(item["scene"])
-        validate_model(item["scene"])
-        validate_lottie(item["scene"])
+        validate_scene_motion(item["scene"])
         if item["component"] == "lottie-vector" and active_timing and not item["words"]:
             raise ValueError(f"{item['id']}: approved narration timing missing for Lottie.")
         if (item["component"] in {"semantic-artwork", "procedural-model"} and active_timing and not item["words"]
@@ -3156,8 +3187,22 @@ def generate_visuals(
 
     # Write shared stylesheet and stage safe project-declared local assets (engine injects gsap/three vendors)
     for item in entries:
-        if (item["component"] != "procedural-model" or (scene_id and item["id"] != scene_id)
+        if ((scene_id and item["id"] != scene_id) or (item["sceneMode"] == "custom" and not force)
                 or (item["assign"] or {}).get("mode") in {"image", "video"}):
+            continue
+        if item["component"] == "semantic-artwork":
+            for ident in sorted(asset_library.reviewed_scene_ids(item["scene"])):
+                source = asset_library.reviewed_source(ident)
+                if source is None:
+                    name = asset_library.reviewed_record(ident)["name"]
+                    raise ValueError(f"Reviewed image {name} requires hosted acquisition.")
+                target = assets_dir / asset_library.reviewed_path(ident)
+                if target.is_symlink() or not target.resolve().is_relative_to(assets_dir.resolve()):
+                    raise ValueError("Unsafe staged reviewed image path.")
+                target.parent.mkdir(exist_ok=True)
+                if not target.is_file() or asset_library.hash_file(target) != asset_library.hash_file(source):
+                    shutil.copyfile(source, target)
+        if item["component"] != "procedural-model":
             continue
         for part in item["scene"]["storyboard"]["model"]["parts"]:
             if part["shape"] == "glb":
@@ -3215,7 +3260,9 @@ def generate_visuals(
             "component": component,
             "status": "auto_generated",
             "seedDigest": seed,
-            "events": [{"action": e["action"], "target": e["target"], "at": e["at"]} for e in storyboard.get("events", [])],
+            "events": [{key: e[key] for key in ("action", "target", "at", "duration")}
+                       for e in storyboard.get("events", [])],
+            **({"motionReview": storyboard["motionReview"]} if "motionReview" in storyboard else {}),
         }
         generated_scenes.append({"id": sid, "component": component, "start": actual["start"], "end": actual["end"]})
 

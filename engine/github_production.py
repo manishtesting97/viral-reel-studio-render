@@ -1083,7 +1083,7 @@ def produce_stage(job, phase):
 def _produce_stage(job, phase):
     from caption_review import current_caption_state, require_caption_timing
     from production_plan import PROJECTS, SCHEMA, align, load, save, validate
-    from production_render import scene_prompts
+    from production_render import capture_motion_report, scene_prompts
     from remote_client import pack_project
     import visual_generator
 
@@ -1139,21 +1139,62 @@ def _produce_stage(job, phase):
         return
 
     state = load(state_path)["status"]
-    if phase == "compose":
+    if phase in {"asset-plan", "compose"}:
+        import asset_library
+
         if state != "aligned":
             return
+        assignments = asset_library.saved(project)
+        selected = asset_library.reviewed_plan_ids(plan, assignments)
+        request = job / asset_library.REVIEWED_REQUEST
+        if phase == "asset-plan":
+            request.unlink(missing_ok=True)
+            if not selected:
+                return
         timing, _ = require_caption_timing(project, plan)
         status = visual_generator.visual_status(project, plan, timing)
         if (status["hasCustomScenes"] or status["mode"] == "custom"
                 or any(scene["status"] == "present" for scene in status["scenes"])):
-            checkpoint("scene-review")
+            if phase == "compose":
+                checkpoint("scene-review")
             return
+        routes = {row["id"]: row["suggestedComponent"] for row in status["scenes"]}
+        for scene in plan["scenes"]:
+            sid = scene["id"]
+            if (assignments.get(sid, {}).get("mode") not in {"image", "video"}
+                    and asset_library.reviewed_scene_ids(scene)
+                    and routes.get(sid) not in {"procedural-model", "semantic-artwork"}):
+                raise ValueError(f"{sid}: reviewed assets require an active authored model or artwork scene.")
+        missing = [ident for ident in sorted(selected) if asset_library.reviewed_source(ident) is None]
+        if phase == "asset-plan":
+            if missing:
+                save(request, missing)
+            return
+        acquired = job / "acquired"
+        expected = {asset_library.reviewed_path(ident).name for ident in missing}
+        if acquired.is_dir():
+            allowed = {asset_library.reviewed_path(ident).name for ident in selected}
+            if any(path.name not in allowed for path in acquired.iterdir()):
+                raise ValueError("Unexpected reviewed asset in acquisition output.")
+        if expected and not acquired.is_dir():
+            names = ", ".join(asset_library.reviewed_record(i)["name"] for i in missing)
+            raise ValueError(f"Unavailable reviewed assets: {names}. Retry acquisition or revise the scene.")
+        for ident in missing:
+            asset_library.register_reviewed(ident, acquired / asset_library.reviewed_path(ident).name, acquired)
         result = visual_generator.generate_visuals(project)
         if not result["validation"]["ok"]:
             raise ValueError("Scene source validation failed. " + " ".join(result["validation"]["issues"]))
         scene_prompts(project, plan, timing)
-        for name in ("visuals", "prompts"):
-            shutil.copytree(project / name, delivery / name)
+        assets_dir = project / "visuals" / "assets"
+        unselected = {assets_dir / asset_library.reviewed_path(i)
+                      for i in asset_library.REVIEWED_ASSETS.keys() - selected}
+
+        def omit_unselected(folder, names):
+            path = Path(folder)
+            return {name for name in names if path / name in unselected}
+
+        shutil.copytree(project / "visuals", delivery / "visuals", ignore=omit_unselected)
+        shutil.copytree(project / "prompts", delivery / "prompts")
         shutil.copyfile(project / "visual-config.json", delivery / "visual-config.json")
         checkpoint("composed")
         return
@@ -1175,7 +1216,16 @@ def _produce_stage(job, phase):
         path = render_job / "delivery" / name
         if not path.is_file() or not path.stat().st_size:
             raise ValueError(f"Capture did not produce the required {name} output.")
-    for path in (render_job / "delivery").iterdir():
+    render_delivery = render_job / "delivery"
+    metrics_path = render_delivery / "render-metrics.json"
+    metrics = load(metrics_path)
+    timing, _ = require_caption_timing(project, plan)
+    metrics["captureMotion"] = capture_motion_report(
+        render_delivery / "visual-only.mp4", metrics["duration"], timing["scenes"],
+        load(project / "visual-config.json"),
+    )
+    save(metrics_path, metrics)
+    for path in render_delivery.iterdir():
         shutil.move(path, delivery / path.name)
     checkpoint("complete")
 
@@ -1335,6 +1385,9 @@ if __name__ == "__main__":
                 runner_execute(Path(folder))
         elif mode == "_produce":
             produce_stage(Path(folder), *args)
+        elif mode == "acquire":
+            from asset_library import acquire_reviewed
+            acquire_reviewed(Path(folder))
         elif mode == "_prepare":
             _prepare_workspace(Path(folder))
         elif mode == "render":

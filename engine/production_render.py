@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import shutil
 import struct
+import subprocess
 import tempfile
 
 import asset_library
@@ -75,6 +76,8 @@ def source_files(source, plan, assignments=None):
     for scene in plan["scenes"]:
         if scene["id"] not in scenes:
             continue
+        for ident in asset_library.reviewed_scene_ids(scene):
+            asset_library.verify_reviewed_file(ident, assets / asset_library.reviewed_path(ident), source)
         if "lottie" in scene.get("storyboard", {}):
             from motion_choreography import validate_lottie
             validate_lottie(scene)
@@ -769,6 +772,49 @@ def render(project, plan, timing, source, preset, preview=False, *, imported_mas
         if not output.exists():
             work.rename(output)
     print(f"Verified export: {output}")
+
+
+def capture_motion_report(path, duration, scenes, visual_config):
+    """Flag low visible change in the clean master; this is a review aid, not a pass/fail score."""
+    filters = ("fps=12,crop=iw*0.86:ih*0.48:iw*0.07:ih*0.25,"
+               "scale=120:-2,format=gray,freezedetect=n=-50dB:d=1")
+    command = ["ffmpeg", "-nostdin", "-hide_banner", "-nostats", "-threads", "2", "-i", str(path),
+               "-an", "-filter_threads", "1", "-vf", filters, "-f", "null", "-"]
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=120, check=True)
+    except (OSError, subprocess.SubprocessError):
+        return {"status": "unavailable"}
+    intervals = []
+    pending = None
+    for kind, value in re.findall(r"lavfi\.freezedetect\.freeze_(start|end): (\d+(?:\.\d+)?)", result.stderr):
+        if kind == "start":
+            pending = float(value)
+        elif pending is not None:
+            intervals.append((pending, float(value)))
+            pending = None
+    if pending is not None:
+        intervals.append((pending, duration))
+
+    flagged = []
+    for scene in scenes:
+        start, end = scene["start"], scene["end"]
+        entry = visual_config.get("scenes", {}).get(scene["id"], {})
+        review = entry.get("motionReview", {})
+        for lo, hi in intervals:
+            left, right = max(lo, start), min(hi, end)
+            if right - left < 1:
+                continue
+            held = any(start + hold["start"] <= left + .09 and start + hold["end"] >= right - .09
+                       for hold in review.get("holds", []))
+            # Ignore edge contact within one sample. A cue inside a low-change window
+            # is a candidate for checking timing, visibility or capture.
+            cue = any(min(right, start + event["at"] + event["duration"])
+                      - max(left, start + event["at"]) > .09
+                      for event in entry.get("events", []) if "duration" in event)
+            classification = "authored-hold" if held and not cue else "check-cue" if cue else "check-hold"
+            flagged.append({"scene": scene["id"], "start": round(left, 3), "end": round(right, 3),
+                            "classification": classification})
+    return {"status": "sampled", "sampleFps": 12, "windows": flagged[:60], "omitted": max(0, len(flagged)-60)}
 
 
 def verify(path, duration, fps, preset, has_sound, *, decode=True):
