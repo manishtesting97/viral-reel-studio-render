@@ -12,7 +12,8 @@ import time
 
 import asset_library
 from motion_choreography import (compile_scene_storyboard, model_events,
-                                 validate_artwork, validate_model, validate_lottie, lottie_data, lottie_event)
+                                 validate_artwork, validate_model, validate_lottie, lottie_data, lottie_event,
+                                 scene_transition_mode)
 from production_plan import BRAND_DIR, STYLE_LIB, digest, load, profiles, save, write
 import production_render
 import sponsorship
@@ -952,7 +953,7 @@ def _common_js_setup(sid: str, beats: list[dict], extra_js: str = "", storyboard
     beats_js = json.dumps([{"id": b["id"], "start": float(b["start"]), "end": float(b["end"])} for b in beats])
     events_js = json.dumps(storyboard.get("events", []) if storyboard else [])
     directions = storyboard or {}
-    entrance_js = json.dumps(directions.get("artwork", directions.get("model", {})).get("entrance", "slide"))
+    entrance_js = json.dumps(directions.get("artwork", directions.get("model", {})).get("entrance", directions.get("transitionMode", "editorial")))
     return f"""window.reelTimeline = window.reelTimeline || gsap.timeline({{paused:true}});
 {{
   const scene = (window.reelScenes || []).find(s => s.id === {sid_js}) || {{start: 0, end: 5, animation: []}};
@@ -983,8 +984,21 @@ def _common_js_setup(sid: str, beats: list[dict], extra_js: str = "", storyboard
     const head = root.querySelector(".vrs-auto-heading");
     const stage = root.querySelector(".vrs-auto-stage, .vrs-cta-card");
     const entrance = {entrance_js};
-    if (head && entrance !== "cut") tl.fromTo(head, {{opacity:0, y:entrance === "slide" ? 16 : 0}}, {{opacity:1, y:0, duration:0.34, ease:"power3.out", immediateRender:false}}, scene.start);
-    if (stage && entrance !== "cut") tl.fromTo(stage, {{opacity:0, y:entrance === "slide" ? 18 : 0}}, {{opacity:1, y:0, duration:0.36, ease:"expo.out", immediateRender:false}}, scene.start + 0.03);
+    // Entrance transforms affect only the artwork wrapper, never the caption or branding layers.
+    const actualDur = Math.max(0, Number(scene.end) - Number(scene.start));
+    const edge = Math.min(0.52, actualDur * 0.24);
+    if (edge > 0 && entrance !== "cut") {{
+      const depth = entrance === "depth" || entrance === "editorial";
+      const sliding = entrance === "slide" || entrance === "wipe";
+      const headFrom = {{opacity:0.70, y:entrance === "fade" ? 0 : 18}};
+      const stageFrom = {{opacity:entrance === "fade" ? 0.35 : 0.75,
+        x:sliding ? 38 : 0, y:depth ? 22 : 0, scale:depth ? 0.955 : 1}};
+      if (head) tl.fromTo(head, headFrom, {{opacity:1,y:0,duration:edge*0.8,ease:"power3.out",immediateRender:false}},scene.start);
+      if (stage) tl.fromTo(stage, stageFrom, {{opacity:1,x:0,y:0,scale:1,duration:edge,ease:"power3.out",immediateRender:false}},scene.start);
+      const bg = root.querySelector(".vrs-auto-bg");
+      if (bg && depth) tl.fromTo(bg, {{scale:1.06,x:-12,y:10}},
+        {{scale:1.03,x:0,y:0,duration:edge,ease:"power2.out",immediateRender:false}},scene.start);
+    }}
     root.querySelectorAll(".js-beat").forEach((el, idx) => {{
       if (el.hasAttribute("data-ev")) return;
       const beat = bAt(Math.min(idx + 1, liveBeats.length - 1), 0.14 + idx * 0.24, 0.36);
@@ -2029,6 +2043,8 @@ def _render_component_html_and_js(
         brief=brief,
         assignment=assignment,
     )
+
+    storyboard["transitionMode"] = scene_transition_mode(scene)
 
     colors = {**style.get("tokens", {}), **brand.get("colors", {})}
     accent = colors.get("brand-accent") or "#ea580c"

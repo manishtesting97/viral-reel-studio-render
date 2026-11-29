@@ -367,6 +367,7 @@ def production_prompt(project, config, badge=None):
           "Use target camera with camera for a straight move or camera-orbit for an arc around the fixed look point. Use assembly to move or rotate the whole model. "
           "Use supported moves and rotations for cutaways, exploded views and changes of state. Use deliberate camera "
           "push-ins or perspective changes to reveal relationships. Vary staging and avoid repeated entrances. "
+          "For visual.transition or storyboard.transitionIntent choose cut, fade, wipe, depth, or editorial. Fade is a brief neutral dip at the scene boundary, wipe is an accent sweep, depth is a layered entrance. Use cut for fast contrasts and reserve wipes for meaningful topic changes. "
           "For optional original shape-only Lottie vector scenes use storyboard.lottie with data (serialized Lottie JSON, no external assets, expressions, fonts or audio), exact spoken anchor, optional occurrence and duration in seconds. Do not combine with model or artwork. "
           "For detailed 2D or original interface scenes supply `storyboard.artwork` with named layers of shapes that actually depict "
           "the objects, interfaces and relationships spoken about. Draw on a 944 by 760 canvas inside the safe zone. "
