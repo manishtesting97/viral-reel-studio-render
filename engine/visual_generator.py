@@ -2748,7 +2748,8 @@ def validate_visual_sources(
                     if 'class="vrs-procedural-model"' not in raw_html or not js_path.is_file():
                         issues.append(f"{sid}: automatic scene is missing its procedural model.")
                 elif ("artwork" in storyboard and cfg.get("scenes", {}).get(sid, {}).get("component") != "creator_cta_outro"
-                      and ('class="vrs-semantic-artwork"' not in raw_html or not js_path.is_file())):
+                      and (not re.search(r'class="(?:[^"]*\s)?vrs-semantic-artwork(?:\s[^"]*)?"', raw_html)
+                           or not js_path.is_file())):
                     issues.append(f"{sid}: automatic scene is missing its narration-driven artwork. Prepare it again.")
             if FORBIDDEN_EXT_URLS.search(raw_html):
                 issues.append(f"{sid}.html references an external network URL.")
