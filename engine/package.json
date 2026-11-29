@@ -9,6 +9,7 @@
   },
   "dependencies": {
     "hyperframes": "0.9.88",
-    "three": "0.170.0"
+    "three": "0.170.0",
+    "lottie-web": "5.12.2"
   }
 }

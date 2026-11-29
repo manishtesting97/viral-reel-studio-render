@@ -16,6 +16,8 @@ from studio_paths import browser_path
 from preview_phase2 import EXPORT_PRESETS, EXPORTS, GSAP_VENDOR, THREE_VENDOR, group_captions
 from production_plan import BRAND_DIR, CACHE, ENGINE, digest, profiles, run, save, write
 
+LOTTIE_VENDOR = ENGINE / "node_modules/lottie-web/build/player/lottie_light.min.js"
+
 CLI = ("node", ENGINE / "node_modules/hyperframes/dist/cli.js")
 
 
@@ -72,17 +74,23 @@ def source_files(source, plan, assignments=None):
     for scene in plan["scenes"]:
         if scene["id"] not in scenes:
             continue
+        if "lottie" in scene.get("storyboard", {}):
+            from motion_choreography import validate_lottie
+            validate_lottie(scene)
         for part in scene.get("storyboard", {}).get("model", {}).get("parts", []):
             if part["shape"] == "glb":
                 model = assets / "models" / f'{part["asset"]}.glb'
                 if model not in files:
                     raise ValueError(f'Missing staged GLB model for {scene["id"]}: {part["asset"]}')
-                asset_library.inspect_glb(model)
+                metadata = asset_library.inspect_glb(model)
+                animation = part.get("clipAnimation")
+                if animation is not None and animation["clip"] >= len(metadata.get("animationClips", [])):
+                    raise ValueError(f'Unavailable GLB animation clip {animation["clip"]} for {scene["id"]}: {part["asset"]}')
     if any(path.is_relative_to(assets / "vendor") for path in files):
         raise ValueError("assets/vendor is reserved for installed renderer modules.")
     if any(path.is_relative_to(assets / "assigned-media") for path in files):
         raise ValueError("assets/assigned-media is reserved for the asset library.")
-    if any(path.name in {"gsap.min.js", "three.module.min.js", "timing.js"}
+    if any(path.name in {"gsap.min.js", "three.module.min.js", "timing.js", "lottie_light.min.js"}
            and path.parent == assets for path in files):
         raise ValueError("Source assets use a reserved vendor filename.")
     return scenes, files
@@ -151,7 +159,10 @@ def stage_inputs(project, plan, timing, source, *, verify=False):
         raise ValueError("assets/brand-profile is reserved for staged profile assets.")
     if any(path.is_relative_to(source / "assets" / "sponsor-media") for path in assets):
         raise ValueError("assets/sponsor-media is reserved for staged sponsor logos.")
-    revision = digest(Path(__file__), plan, timing,
+    lottie_used = any("lottie" in scene.get("storyboard", {}) and scene["id"] in scenes for scene in plan["scenes"])
+    if lottie_used and not LOTTIE_VENDOR.is_file():
+        raise ValueError("Pinned Lottie player missing; run locked npm installation on the rendering worker.")
+    revision = digest(Path(__file__), plan, timing, *([LOTTIE_VENDOR] if lottie_used else []),
                  GSAP_VENDOR, THREE_VENDOR, {name: digest(path) for name, path in brand_files.items()},
                  {str(p.relative_to(source)): digest(p) for p in [*scenes.values(), *assets]},
                  *([assignments, {key: value["sha256"] for key, value in assigned.items()},
@@ -175,11 +186,14 @@ def stage(project, plan, timing, source, preset, *, asset_project=None):
     (target / "assets").mkdir(exist_ok=True)
     for path in (GSAP_VENDOR, THREE_VENDOR):
         shutil.copyfile(path, target / "assets" / path.name)
+    lottie_used = any("lottie" in scene.get("storyboard", {}) and scene["id"] in scenes for scene in plan["scenes"])
+    if lottie_used:
+        shutil.copyfile(LOTTIE_VENDOR, target / "assets" / LOTTIE_VENDOR.name)
     shapes = {part["shape"] for scene in plan["scenes"] if scene["id"] in scenes
               for part in scene.get("storyboard", {}).get("model", {}).get("parts", [])}
     modules = []
     if "glb" in shapes:
-        modules.extend(("loaders/GLTFLoader.js", "utils/BufferGeometryUtils.js"))
+        modules.extend(("loaders/GLTFLoader.js", "utils/BufferGeometryUtils.js", "utils/SkeletonUtils.js"))
     if "rounded-box" in shapes:
         modules.append("geometries/RoundedBoxGeometry.js")
     for name in modules:
@@ -236,6 +250,8 @@ def stage(project, plan, timing, source, preset, *, asset_project=None):
             f'data-duration="{end - actual["start"]:.9f}" data-track-index="0"{extra_attrs}>'
             + original + "</section>")
     scripts = ['<script src="assets/timing.js"></script>', '<script src="assets/gsap.min.js"></script>']
+    if lottie_used:
+        scripts.append('<script src="assets/lottie_light.min.js"></script>')
     for sid in scenes:
         path = source / "assets" / f"{sid}.js"
         if path in assets:

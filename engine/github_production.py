@@ -965,6 +965,7 @@ def _has_apex_recovery(project, plan, report=None):
 
 def _missing_phrase_anchors(plan, timing, caption_review):
     import production_plan
+    from motion_choreography import model_anchor_events
 
     words_src = (timing or {}).get("words") if isinstance(timing, dict) else caption_review.get("matches", [])
     by_scene = {}
@@ -978,13 +979,15 @@ def _missing_phrase_anchors(plan, timing, caption_review):
     for scene in plan.get("scenes", []):
         tokens = by_scene.get(scene.get("id"), [])
         storyboard = scene.get("storyboard", {})
-        events = storyboard.get("model", storyboard.get("artwork", {})).get("events", [])
+        events = (model_anchor_events(storyboard["model"]) if "model" in storyboard
+                  else [{**storyboard["lottie"], "action": "lottie"}] if "lottie" in storyboard
+                  else storyboard.get("artwork", {}).get("events", []))
         for ev in events:
             anchor = str(ev.get("anchor") or "").strip()
             if not anchor:
                 continue
             need = [production_plan.normalized(t) for t in anchor.split() if production_plan.normalized(t)]
-            if need and not any(tokens[i:i + len(need)] == need for i in range(max(0, len(tokens) - len(need) + 1))):
+            if need and sum(tokens[i:i + len(need)] == need for i in range(max(0, len(tokens) - len(need) + 1))) < ev.get("occurrence", 1):
                 return True
     return False
 

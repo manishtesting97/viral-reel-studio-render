@@ -54,9 +54,9 @@ def timing_key(voice, plan):
     base["scenes"] = []
     for scene in plan["scenes"]:
         row = {key: value for key, value in scene.items() if key != "voice_direction"}
-        if {"artwork", "model", "limitation"} & row.get("storyboard", {}).keys():
+        if {"artwork", "model", "limitation", "lottie"} & row.get("storyboard", {}).keys():
             storyboard = {key: value for key, value in row.pop("storyboard").items()
-                          if key not in {"artwork", "model", "limitation"}}
+                          if key not in {"artwork", "model", "limitation", "lottie"}}
             if storyboard:
                 row["storyboard"] = storyboard
         base["scenes"].append(row)
@@ -243,7 +243,7 @@ def production_prompt(project, config, badge=None):
     brand, style = profiles(config, project=project)
     config = {key: config[key] for key in CONFIG}
     inventory = [{key: asset[key] for key in ("id", "name", "kind", "format", "description",
-                                               "category", "source", "license", "credit") if key in asset}
+                                               "category", "source", "license", "credit", "animationClips") if key in asset}
                  for asset in relevant(project, config)]
     existing_plan = project / "plan.json"
     sponsor_context = prompt_context(project, load(existing_plan) if existing_plan.is_file() else None)
@@ -270,7 +270,7 @@ def production_prompt(project, config, badge=None):
             " only use this brand profile's creator name, handle "
             + (f"({handle}) " if handle else "")
             + "and CTA setting. Use closing scene id \"creator-cta\" and the approved creator_cta_outro component. "
-            "Omit storyboard.artwork and storyboard.model for this scene. "
+            "Omit storyboard.artwork, storyboard.model and storyboard.lottie for this scene. "
             f"{asset_note}Use the exact spoken follow phrase in scene.narration as the storyboard.events anchor "
             "for follow-cta. Preserve the configured name, handle and profile title on screen. "
         )
@@ -346,6 +346,9 @@ def production_prompt(project, config, badge=None):
           "supply storyboard.model with named rounded-box, box, sphere, cylinder, torus, loft or tube parts. "
           "For a supplied self-contained GLB use shape glb with its exact library ID in asset. Size is its maximum fit box. "
           "Supply color for schema compatibility; the GLB retains its materials. Use only exact IDs from availableVisualAssets. "
+          "For an explicitly listed GLB animation clip, optionally add part.clipAnimation with clip (zero-based inventory index), "
+          "anchor (exact spoken phrase), duration (seconds) and optional occurrence. Play once and hold its final pose. "
+          "Do not guess clip indices or invent animations; use existing move/rotate/camera-orbit events for static models. "
           "Use published credit for each licensed asset used. Images, vectors and B-roll in the inventory use Studio scene assignments "
           "unless a raster filename is already staged in scene assets. Before final JSON, ask for essential missing media. "
           "Use one clear explanatory state change per relevant beat: specify its real target, action, value and exact narration anchor. "
@@ -364,6 +367,7 @@ def production_prompt(project, config, badge=None):
           "Use target camera with camera for a straight move or camera-orbit for an arc around the fixed look point. Use assembly to move or rotate the whole model. "
           "Use supported moves and rotations for cutaways, exploded views and changes of state. Use deliberate camera "
           "push-ins or perspective changes to reveal relationships. Vary staging and avoid repeated entrances. "
+          "For optional original shape-only Lottie vector scenes use storyboard.lottie with data (serialized Lottie JSON, no external assets, expressions, fonts or audio), exact spoken anchor, optional occurrence and duration in seconds. Do not combine with model or artwork. "
           "For detailed 2D or original interface scenes supply `storyboard.artwork` with named layers of shapes that actually depict "
           "the objects, interfaces and relationships spoken about. Draw on a 944 by 760 canvas inside the safe zone. "
           "Use accurate interface diagrams, isometric diagrams, scientific cross-sections or process flows as suitable. "
@@ -384,7 +388,7 @@ def production_prompt(project, config, badge=None):
           "If a scene needs true 3D or missing assets and cannot be illustrated faithfully, set storyboard.limitation "
           "to the specific requirement instead of artwork. This stops automatic substitution and permits supplied media "
           "or a reviewed custom scene. "
-          "For a visual-only revision of a recorded plan, change storyboard.artwork or storyboard.model only to retain approved timing. "
+          "For a visual-only revision of a recorded plan, change storyboard.artwork, storyboard.model or storyboard.lottie only to retain approved timing. "
           "Mobile composition and typography: make the main object large enough to understand immediately, with balanced "
           "top and bottom spacing and useful negative space. Keep headings, important parts and supporting labels clear "
           "of each other, word captions and Instagram interface safe zones. Prefer headings of three to seven words, "
@@ -433,7 +437,7 @@ def save_director(project, plan, selected, edited=None):
 
 
 def import_plan(project, plan):
-    from motion_choreography import validate_artwork, validate_model
+    from motion_choreography import validate_artwork, validate_model, validate_lottie
 
     validate(plan, load(SCHEMA))
     brief = load(project / "brief.json")
@@ -445,6 +449,7 @@ def import_plan(project, plan):
         validate_scene(scene)
         validate_artwork(scene)
         validate_model(scene)
+        validate_lottie(scene)
         sid = scene["id"]
         if sid in scene_ids or not math.isclose(scene["start"], expected, abs_tol=1e-6):
             raise ValueError(f"{sid}: duplicate ID or discontinuous scene timeline.")

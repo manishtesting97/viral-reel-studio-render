@@ -85,7 +85,21 @@ jobs:
           ffmpeg -hide_banner -encoders | grep -w libx264
           ffmpeg -hide_banner -encoders | grep -w aac
           printf 'VRS_JOB=%s/vrs-hybrid-job\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
-      - name: Verify offline namespace and sandboxed Chrome without media
+      - name: Verify locked Phase 1–4 rendering dependencies on runner
+        run: |
+          node - <<'NODE'
+          const assert = require('node:assert/strict');
+          const fs = require('node:fs');
+          const root = 'engine/node_modules/';
+          for (const [pkg, version] of Object.entries({hyperframes:'0.9.88', three:'0.170.0', 'lottie-web':'5.12.2'})) {
+            assert.equal(JSON.parse(fs.readFileSync(root + pkg + '/package.json', 'utf8')).version, version);
+          }
+          for (const file of ['hyperframes/dist/vendor/npm/gsap@3.15.0/dist/gsap.min.js', 'three/build/three.module.min.js', 'three/examples/jsm/loaders/GLTFLoader.js', 'three/examples/jsm/utils/SkeletonUtils.js', 'lottie-web/build/player/lottie_light.min.js']) {
+            assert(fs.statSync(root + file).size > 0, 'Missing renderer module: ' + file);
+          }
+          console.log('Phase 1–4 pinned rendering modules present.');
+          NODE
+      - name: Verify offline namespace and sandboxed Chrome, GSAP, 3D and Lottie without media
         run: |
           umask 077
           preflight=$(mktemp -d "$RUNNER_TEMP/vrs-prerequisites.XXXXXX")
