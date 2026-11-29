@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 from uuid import uuid4
 from xml.etree import ElementTree as ET
 
@@ -29,6 +30,81 @@ FORMATS = {
 }
 ACCEPT = ",".join("." + ext for ext in (*FORMATS, "jpeg"))
 SAFE_ID = r"[a-z0-9][a-z0-9-]{0,63}"
+
+
+# Reviewed source files only. Pin both model and preview bytes.
+LICENSED_MODELS = (
+    ("Server Rack", "server-room/server-rack", "Technology",
+     ("cloud computing", "cloud infrastructure", "data center", "data centre", "datacenter", "server rack"),
+     "42U cabinet with mesh doors, servers, storage, switches and patch cables. Depicts physical infrastructure.",
+     "eaf004f935ade2c9e2bc606e2ca9591af1282880bdee6b29e118f8bdf2df8a6e",
+     "322f9675c08e2e7e992ea8f2543693c804842a1d2bcaef23e2e5d7d6472ff341"),
+    ("Burger", "food/burger", "Food",
+     ("burger", "cheeseburger", "hamburger"),
+     "Layered cheeseburger with a sesame bun, patty, cheese, tomato, lettuce and onion.",
+     "7b49f9e4e28cec668432d654d847741464abbe1e1eb833c82179de4ef5d6a174",
+     "ac320d69d61ec044a317e50433b7a66a8a18b9bbb71d2b75e8662c3efa4179f8"),
+)
+
+
+def _terms(value):
+    return " " + " ".join(re.findall(r"[^\W_]+", value.casefold())) + " "
+
+
+def relevant(project, config):
+    """Return a bounded inventory scoped to this project and the saved brief."""
+    query = _terms(config["topic"] + " " + config.get("niche", ""))
+    topic = _terms(config["topic"])
+    words = {w for w in topic.split() if len(w) > 3}
+    ranked = []
+    for asset in catalog().values():
+        if not visible(asset, project, config) or asset["kind"] not in {"model", "image", "video"}:
+            continue
+        search = _terms(asset["name"] + " " + asset.get("description", ""))
+        matches = sum(f" {w} " in search for w in words)
+        exact = any(_terms(tag) in query for tag in asset.get("keywords", []))
+        path = original(asset)
+        if (exact or matches) and path.is_file() and not path.is_symlink():
+            ranked.append((int(exact), matches, asset))
+    ranked.sort(key=lambda row: (-row[0], -row[1], row[2]["name"], row[2]["id"]))
+    return [asset for _, _, asset in ranked[:6]]
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _licensed_bytes(stem, suffix, expected, maximum):
+    request = Request(f"https://vinish-models.pages.dev/{stem}.{suffix}", headers={"Accept-Encoding": "identity", "User-Agent": "Viral Reel Studio/1.0"})
+    with build_opener(_NoRedirect).open(request, timeout=10) as response:
+        data = response.read(maximum + 1)
+    from hashlib import sha256
+    if not 0 < len(data) <= maximum or sha256(data).hexdigest() != expected:
+        raise ValueError("Licensed asset failed its pinned size or checksum check.")
+    return data
+
+
+def acquire_relevant(project, config, maximum):
+    """Acquire at most one verified model without transmitting the brief or project media."""
+    query = _terms(config["topic"] + " " + config.get("niche", ""))
+    existing = relevant(project, config)
+    if any(asset["kind"] == "model" for asset in existing):
+        return
+    for name, stem, category, keywords, description, digest, preview_digest in LICENSED_MODELS:
+        if not any(_terms(tag) in query for tag in keywords):
+            continue
+        from io import BytesIO
+        source = "https://vinish.dev/free-3d-models/" + stem.split("/")[0]
+        payload = _licensed_bytes(stem, "glb", digest, min(maximum, 2 * 1024**2))
+        preview = _licensed_bytes(stem, "webp", preview_digest, 256 * 1024)
+        upload(BytesIO(payload), len(payload), maximum, name + ".glb", "global", "",
+               provenance={"description": description, "category": category, "keywords": list(keywords),
+                           "source": source, "download": f"https://vinish-models.pages.dev/{stem}.glb",
+                           "license": "CC BY 4.0", "licenseUrl": "https://creativecommons.org/licenses/by/4.0/",
+                           "credit": f"{name} by vinish.dev, CC BY 4.0 ({source})."},
+               model_preview=preview)
+        return
 
 
 def hash_file(path):
@@ -93,7 +169,9 @@ def original(asset):
 
 def public(asset):
     if asset["kind"] == "model":
-        return {**asset, "url": None, "thumbnail": None}
+        available = asset.get("modelPreview") and (blob(asset) / "preview.webp").is_file()
+        url = f'/asset-media/{asset["id"]}/preview' if available else None
+        return {**asset, "url": url, "thumbnail": url}
     return {**asset, "url": f'/asset-media/{asset["id"]}/preview',
             "thumbnail": f'/asset-media/{asset["id"]}/thumb' if asset["kind"] != "audio" else None}
 
@@ -106,7 +184,10 @@ def visible(asset, project, plan):
 def media(asset_id, variant):
     asset = record(asset_id, catalog())
     if asset["kind"] == "model":
-        raise ValueError("3D models are previewed in production scenes.")
+        preview = blob(asset) / "preview.webp"
+        if variant in {"preview", "thumb"} and asset.get("modelPreview") and preview.is_file():
+            return preview
+        raise ValueError("A preview is unavailable for this model.")
     suffix = {"image": "png", "video": "mp4", "audio": "mp3"}[asset["kind"]]
     if variant == "preview":
         path = blob(asset) / f"preview.{suffix}"
@@ -310,7 +391,7 @@ def previews(source, folder, meta):
                "-map_metadata", "-1", "-movflags", "+faststart", folder / "preview.mp4")
 
 
-def upload(stream, length, maximum, filename, scope, owner):
+def upload(stream, length, maximum, filename, scope, owner, *, provenance=None, model_preview=None):
     scope_key(scope, owner)
     name = label(filename)
     if not name or name in {".", ".."} or PureWindowsPath(name).name != name or "/" in name or ":" in name:
@@ -337,6 +418,12 @@ def upload(stream, length, maximum, filename, scope, owner):
         same = next((a for a in entries.values() if a["sha256"] == sha
                      and (a["scope"], a["owner"]) == (scope, owner)), None)
         if same:
+            if provenance:
+                same.update(provenance)
+                if model_preview:
+                    (blob(same) / "preview.webp").write_bytes(model_preview)
+                    same["modelPreview"] = True
+                save(LIBRARY / "catalog.json", {"version": 1, "assets": entries})
             return {"asset": public(same), "duplicate": True}
         asset = {"id": uuid4().hex, "scope": scope, "owner": owner, "name": name, "filename": name,
                  "description": "", "format": ext, "bytes": length, "sha256": sha, **meta}
@@ -352,6 +439,11 @@ def upload(stream, length, maximum, filename, scope, owner):
                 asset["originalFormat"] = existing.get("originalFormat", existing["format"])
             elif not (target / source.name).is_file():
                 source.rename(target / source.name)
+        if provenance:
+            asset.update(provenance)
+        if model_preview:
+            (target / "preview.webp").write_bytes(model_preview)
+            asset["modelPreview"] = True
         entries[asset["id"]] = asset
         save(LIBRARY / "catalog.json", {"version": 1, "assets": entries})
         return {"asset": public(asset), "duplicate": False}

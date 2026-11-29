@@ -238,9 +238,13 @@ def write_prompt(project, config, badge=None):
 
 def production_prompt(project, config, badge=None):
     from sponsorship import prompt_context
+    from asset_library import relevant
 
     brand, style = profiles(config, project=project)
     config = {key: config[key] for key in CONFIG}
+    inventory = [{key: asset[key] for key in ("id", "name", "kind", "format", "description",
+                                               "category", "source", "license", "credit") if key in asset}
+                 for asset in relevant(project, config)]
     existing_plan = project / "plan.json"
     sponsor_context = prompt_context(project, load(existing_plan) if existing_plan.is_file() else None)
     prefs = preferences(director_state(project).get("preferences", {}))
@@ -335,7 +339,11 @@ def production_prompt(project, config, badge=None):
           "For subjects that benefit from depth or moving parts, "
           "supply storyboard.model with named rounded-box, box, sphere, cylinder, torus, loft or tube parts. "
           "For a supplied self-contained GLB use shape glb with its exact library ID in asset. Size is its maximum fit box. "
-          "Supply color for schema compatibility; the GLB retains its materials. Use only known library IDs. "
+          "Supply color for schema compatibility; the GLB retains its materials. Use only exact IDs from availableVisualAssets. "
+          "Use published credit for each licensed asset used. Images, vectors and B-roll in the inventory use Studio scene assignments "
+          "unless a raster filename is already staged in scene assets. Before final JSON, ask for essential missing media. "
+          "Use one clear explanatory state change per relevant beat: specify its real target, action, value and exact narration anchor. "
+          "Show cause and effect through a before state, a visible change and its result. Do not substitute static cards for interactions. "
           "Build recognizable objects with accurate proportions, layered structures and relevant details. Use supported "
           "metalness, roughness and matte, brushed or rubber textures where useful. Use existing lighting to clarify "
           "depth. Keep primitive counts proportionate and promise only the fidelity the renderer and real assets support. "
@@ -385,7 +393,7 @@ def production_prompt(project, config, badge=None):
           f"Output format & downloadable JSON file: return one valid JSON object matching the schema below with zero "
           f"extra commentary inside the JSON, AND also generate and provide that exact JSON as a downloadable `.json` file "
           f"(`{brief_id}.json`) when file download output is supported in your environment.\n\n"
-          + json.dumps({"brief": config, "brand": brand, "referenceStyle": style,
+          + json.dumps({"brief": config, "brand": brand, "referenceStyle": style, "availableVisualAssets": inventory,
                         **({"badge": badge} if badge else {}),
                         **({"sponsorship": sponsor_context} if sponsor_context else {}),
                         "voiceDirection": {"style": prefs["style"], "intensity": prefs["intensity"],
@@ -454,7 +462,18 @@ def extract(project, plan):
     write(project / "voiceover.txt", clean_narration(plan))
     write(project / "voiceover-expressive.txt", view["expressive"])
     save(project / "scenes.json", plan["scenes"])
-    save(project / "instagram.json", plan["instagram"])
+    from asset_library import catalog
+
+    model_ids = {part["asset"] for scene in plan["scenes"]
+                 for part in scene.get("storyboard", {}).get("model", {}).get("parts", [])
+                 if part["shape"] == "glb"}
+    assets = catalog() if model_ids else {}
+    instagram = dict(plan["instagram"])
+    for ident in sorted(model_ids):
+        credit = assets.get(ident, {}).get("credit")
+        if credit and credit not in instagram["post"]:
+            instagram["post"] += "\n\n" + credit
+    save(project / "instagram.json", instagram)
 
 
 def local_audio(source, dest):
