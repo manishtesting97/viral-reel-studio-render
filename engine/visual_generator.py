@@ -1344,9 +1344,14 @@ def _procedural_script(sid, model, events, scale=None):
     });
     const projection = new T.Vector3();
     const studio = model.parts.some(part => ["glb", "rounded-box"].includes(part.shape));
-    world.add(new T.HemisphereLight(0xe5f2ff, 0x776656, studio ? 1.05 : 2));
+    // Explicit, bounded lighting presets; absent/studio preserves previous output.
+    const lighting = model.lighting || "studio";
+    const lightProfile = lighting === "soft" ? [1.25, 0.75, 0.85, 1.3, 0.85] :
+      lighting === "contrast" ? [0.65, 1.18, 1.35, 0.65, 0.48] : [1, 1, 1, 1, 0.65];
+    world.environmentIntensity = lightProfile[4];
+    world.add(new T.HemisphereLight(0xe5f2ff, 0x776656, (studio ? 1.05 : 2) * lightProfile[0]));
     for (const [position, color, intensity] of [
-      [[-4, 9, 6], 0xfff0d9, 3], [[4, 4, -6], 0xcceaff, studio ? 1.45 : 2.3], [[0, 2, 8], 0xdbe9ff, 0.7]
+      [[-4, 9, 6], 0xfff0d9, 3 * lightProfile[1]], [[4, 4, -6], 0xcceaff, (studio ? 1.45 : 2.3) * lightProfile[2]], [[0, 2, 8], 0xdbe9ff, 0.7 * lightProfile[3]]
     ]) {
       const light = new T.DirectionalLight(color, intensity);
       light.position.fromArray(position);

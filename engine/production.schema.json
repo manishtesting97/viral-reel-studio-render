@@ -4,6 +4,7 @@
       "type": "object",
       "properties": {
         "groundShadows": {"type": "boolean"},
+        "lighting": {"enum": ["studio", "soft", "contrast"]},
         "entrance": {"enum": ["cut", "fade", "slide"]},
         "labels": {
           "type": "array", "minItems": 0, "maxItems": 8,
