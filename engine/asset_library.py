@@ -73,8 +73,84 @@ REVIEWED_ASSETS = {
         "license": "CC BY 2.0", "licenseUrl": "https://creativecommons.org/licenses/by/2.0/",
         "sha256": "2b383c54266e8b12b3badf0bd65df27db9ccfb3db2945127b4f51cf4d4718d7e", "bytes": 6779184,
     },
+    "b7001eaeea8254bd44773bcd247e7869": {
+        "name": "Cesium Man walking figure", "format": "glb", "kind": "model", "provider": "khronos",
+        "fidelity": "Textured, natural-proportioned 3D figure in a branded suit",
+        "description": "One embedded gait clip for a walking demonstration. The Cesium mark is excluded from the CC license. Use only as an illustrative figure and do not imply endorsement. No facial animation, glance or reaction clips.",
+        "keywords": ["spotlight effect", "walking gait", "human gait", "body language", "walking animation"],
+        "author": "Cesium",
+        "source": "https://github.com/KhronosGroup/glTF-Sample-Assets/blob/e124e8d8d7330a5372bc2b4d00d39a4a9d7997ea/Models/CesiumMan/README.md",
+        "download": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/e124e8d8d7330a5372bc2b4d00d39a4a9d7997ea/Models/CesiumMan/glTF-Binary/CesiumMan.glb",
+        "license": "CC BY 4.0", "licenseUrl": "https://creativecommons.org/licenses/by/4.0/",
+        "sha256": "b7001eaeea8254bd44773bcd247e78696d94169388fbb2a1800fc69434e777d9", "bytes": 438044,
+        "animationClips": [{"index": 0, "name": "Clip 0"}],
+    },
+    "a686ffd04b2aeb83e6b403ac7bde58e8": {
+        "name": "Expressive smiling portrait", "format": "png", "kind": "image", "provider": "github-media",
+        "fidelity": "1024 × 1024 portrait still",
+        "description": "Close-up of a smile for illustrating facial expression or contrasting a neutral and smiling state. A separate depiction is required for embarrassment, a glance or a change of expression.",
+        "keywords": ["spotlight effect", "facial expression", "facial expressions", "smile", "smiling", "nonverbal communication"],
+        "author": "VideoIntoBlenderModel Contributors",
+        "source": "https://github.com/s0ck3t/VideoIntoBlenderModel/blob/c1f1fa8f01524d60197c4d65306349e266d339cb/assets/licences.json",
+        "download": "https://raw.githubusercontent.com/s0ck3t/VideoIntoBlenderModel/c1f1fa8f01524d60197c4d65306349e266d339cb/assets/image/expressive_portrait_smile.png",
+        "license": "CC0 1.0", "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "sha256": "a686ffd04b2aeb83e6b403ac7bde58e85571405312807c7b7b74b6bb051d6863", "bytes": 1696681,
+    },
+    "8112f9aee1ca28207138322791154183": {
+        "name": "Isometric home office", "format": "glb", "kind": "model", "provider": "vinish",
+        "fidelity": "Detailed stylized furnished cutaway",
+        "description": "Static home-office set for spatial context, with no people or built-in motion.",
+        "keywords": ["home office", "office interior", "remote work", "working from home", "office layout"],
+        "author": "vinish.dev",
+        "source": "https://vinish.dev/free-3d-models/isometric-rooms",
+        "download": "https://vinish-models.pages.dev/isometric-rooms/isometric-home-office.glb",
+        "license": "CC BY 4.0", "licenseUrl": "https://creativecommons.org/licenses/by/4.0/",
+        "sha256": "8112f9aee1ca2820713832279115418355e94e46091e764246a3fbfb437f3c31", "bytes": 347444,
+        "animationClips": [],
+    },
+    "eaf004f935ade2c9e2bc606e2ca9591a": {
+        "name": "Server rack", "format": "glb", "kind": "model", "provider": "vinish",
+        "fidelity": "Detailed static infrastructure model",
+        "description": "42U rack with servers, storage, switches and patch cabling. Use to show the physical infrastructure behind cloud services or DevOps. No individual server animation clips.",
+        "keywords": ["cloud computing", "cloud infrastructure", "cloud and devops", "data center", "data centre", "datacenter", "server rack"],
+        "author": "vinish.dev",
+        "source": "https://vinish.dev/free-3d-models/server-room",
+        "download": "https://vinish-models.pages.dev/server-room/server-rack.glb",
+        "license": "CC BY 4.0", "licenseUrl": "https://creativecommons.org/licenses/by/4.0/",
+        "sha256": "eaf004f935ade2c9e2bc606e2ca9591af1282880bdee6b29e118f8bdf2df8a6e", "bytes": 811540,
+        "animationClips": [],
+    },
+    "ccc9c3ce56423720b09399c235153720": {
+        "name": "Avocado half", "format": "glb", "kind": "model", "provider": "khronos",
+        "fidelity": "Phototextured food model",
+        "description": "Static avocado half showing the skin, flesh and pit for food, ingredient or seed anatomy explanations.",
+        "keywords": ["avocado", "avocados", "avocado pit", "guacamole"],
+        "author": "Microsoft",
+        "source": "https://github.com/KhronosGroup/glTF-Sample-Assets/blob/e124e8d8d7330a5372bc2b4d00d39a4a9d7997ea/Models/Avocado/README.md",
+        "download": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/e124e8d8d7330a5372bc2b4d00d39a4a9d7997ea/Models/Avocado/glTF-Binary/Avocado.glb",
+        "license": "CC0 1.0", "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "sha256": "ccc9c3ce56423720b09399c2351537207cd5a65f859f9e6e2f30922762f3abd4", "bytes": 8110040,
+        "animationClips": [],
+    },
+    "ecc3bafb6b00f2c8b810863c388e3768": {
+        "name": "Barramundi fish", "format": "glb", "kind": "model", "provider": "khronos",
+        "fidelity": "Phototextured fish model",
+        "description": "Static barramundi with visible fins, scales and gill covers for fish anatomy, aquaculture or species education. No swimming clip or internal anatomy.",
+        "keywords": ["barramundi", "asian sea bass", "fish anatomy", "fish fins", "fish scales"],
+        "author": "Microsoft",
+        "source": "https://github.com/KhronosGroup/glTF-Sample-Assets/blob/e124e8d8d7330a5372bc2b4d00d39a4a9d7997ea/Models/BarramundiFish/README.md",
+        "download": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/e124e8d8d7330a5372bc2b4d00d39a4a9d7997ea/Models/BarramundiFish/glTF-Binary/BarramundiFish.glb",
+        "license": "CC0 1.0", "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "sha256": "ecc3bafb6b00f2c8b810863c388e3768a7b7ea0d0335e8cb8c574c266e571f4a", "bytes": 12488144,
+        "animationClips": [],
+    },
 }
-REVIEWED_HOSTS = {"khronos": "raw.githubusercontent.com", "commons": "upload.wikimedia.org"}
+REVIEWED_HOSTS = {
+    "khronos": "raw.githubusercontent.com",
+    "commons": "upload.wikimedia.org",
+    "vinish": "vinish-models.pages.dev",
+    "github-media": "raw.githubusercontent.com",
+}
 REVIEWED_LICENSES = {
     "CC0 1.0": "https://creativecommons.org/publicdomain/zero/1.0/",
     "CC BY 2.0": "https://creativecommons.org/licenses/by/2.0/",
@@ -182,15 +258,22 @@ def download_reviewed(ident, target):
         def connect(self):
             # Connect to the validated address directly, while retaining the original
             # hostname for TLS SNI and certificate validation.
-            family, kind, protocol, _, address = addresses[0]
-            raw = socket.socket(family, kind, protocol)
-            try:
-                raw.settimeout(self.timeout)
-                raw.connect(address)
-                self.sock = tls.wrap_socket(raw, server_hostname=self.host)
-            except BaseException:
-                raw.close()
-                raise
+            for family, kind, protocol, _, address in addresses[:4]:
+                raw = socket.socket(family, kind, protocol)
+                try:
+                    raw.settimeout(self.timeout / 4)
+                    raw.connect(address)
+                except OSError:
+                    raw.close()
+                    continue
+                try:
+                    raw.settimeout(self.timeout)
+                    self.sock = tls.wrap_socket(raw, server_hostname=self.host)
+                except BaseException:
+                    raw.close()
+                    raise
+                return
+            raise OSError("Reviewed asset endpoint did not connect to a validated public address.")
 
     connection = PinnedConnection(url.hostname, timeout=12, context=tls)
     try:
