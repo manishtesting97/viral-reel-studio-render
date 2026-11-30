@@ -2043,6 +2043,37 @@ def _lottie_script(sid, data, event):
 """
 
 
+STYLE_FAMILY_CSS = """
+/* Distinct visual families. Keep all authored objects and existing safe-zone rules. */
+[data-visual-family="editorial-motion"] .vrs-auto-bg {
+  background-image:radial-gradient(ellipse at 76% 24%,var(--style-glow-a),transparent 56%),radial-gradient(ellipse at 15% 78%,var(--style-glow-b),transparent 58%);
+  background-size:100% 100%;
+}
+[data-visual-family="editorial-motion"] .vrs-auto-heading {letter-spacing:-.035em;line-height:1.12}
+[data-visual-family="isometric-tech"] .vrs-auto-bg {
+  background-image:linear-gradient(30deg,var(--style-grid-dot) 1px,transparent 1px),linear-gradient(150deg,var(--style-grid-dot) 1px,transparent 1px),radial-gradient(ellipse at 50% 42%,#fff 0%,transparent 70%);
+  background-size:68px 40px,68px 40px,100% 100%;
+}
+[data-visual-family="premium-3d"] .vrs-auto-bg {
+  background-image:radial-gradient(ellipse at 48% 39%,#fff 0%,transparent 62%),radial-gradient(ellipse at 50% 78%,var(--style-glow-b),transparent 48%);
+  background-size:100% 100%;
+}
+[data-visual-family="premium-3d"] .vrs-auto-heading {letter-spacing:-.035em}
+[data-visual-family="warm-editorial"] .vrs-auto-bg {
+  background-image:radial-gradient(ellipse at 88% 16%,var(--style-glow-a),transparent 48%),radial-gradient(ellipse at 8% 84%,var(--style-glow-b),transparent 52%);
+  background-size:100% 100%;
+}
+[data-visual-family="warm-editorial"] .vrs-auto-heading {border-left:6px solid var(--brand-accent);padding-left:22px;line-height:1.15}
+[data-visual-family="cloud-devops-signature"] .vrs-auto-bg {
+  background-image:linear-gradient(var(--style-grid-dot) 1px,transparent 1px),linear-gradient(90deg,var(--style-grid-dot) 1px,transparent 1px),radial-gradient(ellipse at 50% 44%,#fff 0%,transparent 75%);
+  background-size:48px 48px,48px 48px,100% 100%;
+}
+[data-visual-family="cloud-devops-signature"] .vrs-auto-heading {border-left:8px solid var(--brand-accent);padding-left:22px;letter-spacing:-.028em}
+[data-visual-family="cloud-devops-signature"] .vrs-meta-badge {border-radius:12px;border-color:var(--style-border);box-shadow:0 8px 18px #10263f12}
+[data-visual-family="cloud-devops-signature"] .vrs-progress-rail {height:8px}
+"""
+
+
 def _render_component_html_and_js(
     component: str,
     scene: dict,
@@ -2086,6 +2117,9 @@ def _render_component_html_and_js(
         secondary = "#4350d8"
 
     mobile = style.get("mobile")
+    style_family = style.get("base", style.get("id", "")) if style.get("artDirection") else "default"
+    if style_family not in {"editorial-motion", "isometric-tech", "premium-3d", "warm-editorial", "cloud-devops-signature"}:
+        style_family = "default"
     title = escape(heading.strip()) if mobile else _format_heading_html(heading)
     heading_html = f'<h1 class="vrs-auto-heading">{title}</h1>'
     cursor_svg = (
@@ -2793,7 +2827,7 @@ def _render_component_html_and_js(
     layout = ("vrs-auto-layout vrs-artwork-layout"
               if component in {"semantic-artwork", "procedural-model", "creator_cta_outro", "lottie-vector"} else "vrs-auto-layout")
     html_doc = f"""<link rel="stylesheet" href="assets/vrs-auto.css" />
-<div class="vrs-auto-scene">
+<div class="vrs-auto-scene" data-visual-family="{style_family}">
   <div class="vrs-auto-bg"></div>
   <div class="vrs-progress-rail"><div class="vrs-progress-fill"></div></div>
   <div class="vrs-meta-badge"></div>
@@ -3217,6 +3251,7 @@ def generate_visuals(
                     shutil.copyfile(source, target)
     font_css = _stage_declared_scene_assets(plan, brand, assets_dir, creator_photo)
     body_css = COMMON_CSS if font_css else COMMON_CSS.replace('"Noto Serif", ', '')
+    body_css += STYLE_FAMILY_CSS
     write(assets_dir / "vrs-auto.css", font_css + body_css)
 
     generated_scenes: list[dict] = []

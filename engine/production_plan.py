@@ -133,7 +133,7 @@ def validate(value, rule, path="$", *, schema=None):
         raise ValueError(f"{path}: out of range")
 
 
-BUILTIN_STYLES = ("isometric-tech", "editorial-motion", "warm-editorial", "premium-3d")
+BUILTIN_STYLES = ("isometric-tech", "editorial-motion", "warm-editorial", "premium-3d", "cloud-devops-signature")
 MOBILE_STYLE = {
     "background": "#f6f7fb",
     "heading": {"headingSize": 80, "headingColor": "#181412", "alignment": "center"},
@@ -344,7 +344,10 @@ def production_prompt(project, config, badge=None):
           "Use referenceStyle for professional art direction, including its resolved background and typography. Isometric Tech Grid favors detailed perspective objects, mechanisms, "
           "architecture and network flows. Warm Editorial Motion favors expressive pacing, dynamic typography and relatable "
           "illustrations. Warm Editorial Explainer favors clear diagrams, comparisons and step-by-step demonstrations. Use "
-          "the brand profile as identity. Use short topic-specific headings (prefer two to four words, up to six), a strong opening hook, and large explanatory visuals clear of captions and branding. Asset entries are local relative filenames, never URLs. "
+          "the brand profile as identity. Premium 3D Explainer emphasizes product-studio depth and meaningful spatial mechanisms. "
+          "Cloud & DevOps Signature emphasizes readable infrastructure topology, terminal workflows and narration-synchronized request or deployment flows. "
+          "Follow referenceStyle.artDirection when present: use its subject-specific visual grammar, not merely its colors. "
+          "Treat motion beat targets as guidance, not arbitrary event counts; do not fabricate actions or force a visual route. Use short topic-specific headings (prefer two to four words, up to six), a strong opening hook, and large explanatory visuals clear of captions and branding. Asset entries are local relative filenames, never URLs. "
           "Capability-aware production contract: choose one executable visual route per non-CTA scene. "
           "Prioritize subject-matched verified realistic photography or footage, detailed static or animated GLBs, "
           "procedural 3D, cinematic environments, expressive illustration and professional motion graphics as the explanation warrants. "
